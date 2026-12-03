@@ -49,6 +49,9 @@
             lychee
             committed
             actionlint
+            # The sniffer links against libpcap to read packets.
+            libpcap
+            pkg-config
           ];
           devTools = with pkgs; [
             rust-analyzer
