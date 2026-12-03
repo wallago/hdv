@@ -25,7 +25,8 @@ just ci       # every check CI runs; run it before pushing
 ## Apps
 
 - `apps/web/`: its recipes run as `web::<recipe>`.
-- `apps/sniffer/`: its recipes run as `sniffer::<recipe>`.
+- `apps/sniffer/`: its recipes run as `sniffer::<recipe>`. It reads the game's
+  traffic; see [its README](apps/sniffer/README.md) to run it.
 
 `just --list <app>` shows what an app can do.
 

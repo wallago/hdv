@@ -27,6 +27,23 @@ pub struct Args {
     /// Path to the application config file (TOML).
     #[arg(long, value_name = "PATH")]
     pub config: Option<std::path::PathBuf>,
+
+    /// Network interface to listen on (overrides `[capture] interface`).
+    #[arg(short, long, value_name = "NAME")]
+    pub interface: Option<String>,
+
+    /// TCP port of the game server (overrides `[capture] port`).
+    #[arg(short, long, value_name = "PORT")]
+    pub port: Option<u16>,
+
+    /// Replay a pcap file (e.g. from tcpdump -w) instead of listening live.
+    #[arg(short, long, value_name = "PCAP")]
+    pub read: Option<std::path::PathBuf>,
+
+    /// Flag every message holding this number, like a price seen in game.
+    /// Repeat it to look for several.
+    #[arg(short, long, value_name = "NUMBER")]
+    pub find: Vec<u64>,
 }
 
 impl Args {
@@ -65,6 +82,22 @@ mod tests {
         let args = Args::try_parse_from([BIN])?;
         assert_eq!(args.verbose, 0);
         assert_eq!(args.config, None);
+        assert_eq!(args.interface, None);
+        assert_eq!(args.port, None);
+        assert_eq!(args.read, None);
+        assert_eq!(args.find, Vec::<u64>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_capture_flags() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from([
+            BIN, "-i", "eth0", "-p", "443", "--read", "hdv.pcap", "-f", "12345", "-f", "99",
+        ])?;
+        assert_eq!(args.interface.as_deref(), Some("eth0"));
+        assert_eq!(args.port, Some(443));
+        assert_eq!(args.read.as_deref(), Some(Path::new("hdv.pcap")));
+        assert_eq!(args.find, vec![12345, 99]);
         Ok(())
     }
 
