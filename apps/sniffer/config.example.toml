@@ -1,0 +1,8 @@
+# Example config for `sniffer`. Copy it to ~/.config/sniffer/config.toml, or
+# pass it with `--config`. Every key is optional; these are the defaults.
+
+[capture]
+# Network interface to listen on. `any` listens on all of them (Linux only).
+interface = "any"
+# TCP port of the Dofus game server.
+port = 5555
