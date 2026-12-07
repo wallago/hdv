@@ -32,8 +32,13 @@ pub(crate) enum Value {
     /// Wire type 2 whose bytes are readable text.
     Text(String),
     /// Wire type 2 whose bytes decode as a nested message.
-    Message(Vec<Field>),
-    /// Wire type 2 that is neither text nor a message.
+    /// The same bytes can also read as a packed list of varints; when they
+    /// do, that reading is kept too, so a search finds numbers either way.
+    Message(Vec<Field>, Option<Vec<u64>>),
+    /// Wire type 2 that reads as a list of varints: a `packed` repeated
+    /// integer field, like a list of prices.
+    Packed(Vec<u64>),
+    /// Wire type 2 that is neither text, a message nor a packed list.
     Bytes(Vec<u8>),
 }
 
@@ -112,9 +117,20 @@ fn classify(bytes: &[u8], depth: usize) -> Value {
         return Value::Text(text.to_owned());
     }
     match decode_at(bytes, depth + 1) {
-        Some(fields) if !fields.is_empty() => Value::Message(fields),
-        _ => Value::Bytes(bytes.to_vec()),
+        Some(fields) if !fields.is_empty() => Value::Message(fields, packed(bytes)),
+        _ => packed(bytes).map_or_else(|| Value::Bytes(bytes.to_vec()), Value::Packed),
     }
+}
+
+/// Reads `bytes` as back-to-back varints, or `None` if they don't fit.
+fn packed(mut bytes: &[u8]) -> Option<Vec<u64>> {
+    let mut values = Vec::new();
+    while !bytes.is_empty() {
+        let (value, used) = read_varint(bytes)?;
+        values.push(value);
+        bytes = bytes.get(used..)?;
+    }
+    (!values.is_empty()).then_some(values)
 }
 
 /// Every text value in `fields`, depth first.
@@ -131,21 +147,31 @@ pub(crate) fn texts(fields: &[Field]) -> Vec<&str> {
 /// Paths (like `1.2.4`) of every integer field equal to `needle`.
 ///
 /// Matches the raw varint, its zigzag (`sint*`) reading, and fixed-width
-/// fields, since we don't know which one Ankama picked for a price.
+/// fields (as integers and as floats), and every entry of packed lists,
+/// since we don't know which encoding Ankama picked for a price.
 pub(crate) fn find_number(fields: &[Field], needle: u64) -> Vec<String> {
     let mut found = Vec::new();
     walk(fields, &mut Vec::new(), &mut |path, value| {
         let hit = match value {
             Value::Varint(raw) => *raw == needle || zigzag(*raw) == i128::from(needle),
-            Value::Fixed64(raw) => *raw == needle,
-            Value::Fixed32(raw) => u64::from(*raw) == needle,
-            Value::Text(_) | Value::Message(_) | Value::Bytes(_) => false,
+            Value::Fixed64(raw) => *raw == needle || float_is(f64::from_bits(*raw), needle),
+            Value::Fixed32(raw) => {
+                u64::from(*raw) == needle || float_is(f64::from(f32::from_bits(*raw)), needle)
+            }
+            Value::Packed(values) | Value::Message(_, Some(values)) => values.contains(&needle),
+            Value::Text(_) | Value::Message(_, None) | Value::Bytes(_) => false,
         };
         if hit {
             found.push(path_string(path));
         }
     });
     found
+}
+
+/// Whether the float `value` is exactly the whole number `needle`.
+#[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+fn float_is(value: f64, needle: u64) -> bool {
+    needle != 0 && value == needle as f64
 }
 
 /// Decodes a zigzag varint (`sint32`/`sint64`) back to its signed value.
@@ -163,7 +189,7 @@ fn walk<'a>(fields: &'a [Field], path: &mut Vec<u32>, visit: &mut impl FnMut(&[u
     for field in fields {
         path.push(field.number);
         visit(path, &field.value);
-        if let Value::Message(inner) = &field.value {
+        if let Value::Message(inner, _) = &field.value {
             walk(inner, path, visit);
         }
         path.pop();
@@ -205,8 +231,12 @@ fn render(out: &mut impl fmt::Write, fields: &[Field], indent: usize) -> fmt::Re
                 writeln!(out, "{pad}{number}: {raw} (f32: {})", f32::from_bits(*raw))?;
             }
             Value::Text(text) => writeln!(out, "{pad}{number}: {text:?}")?,
+            Value::Packed(values) => {
+                let list: Vec<String> = values.iter().map(u64::to_string).collect();
+                writeln!(out, "{pad}{number}: [{}]", list.join(", "))?;
+            }
             Value::Bytes(bytes) => writeln!(out, "{pad}{number}: <{}>", hex(bytes))?,
-            Value::Message(inner) => {
+            Value::Message(inner, _) => {
                 writeln!(out, "{pad}{number} {{")?;
                 render(out, inner, indent + 1)?;
                 writeln!(out, "{pad}}}")?;
@@ -272,10 +302,13 @@ mod tests {
                 },
                 Field {
                     number: 3,
-                    value: Value::Message(vec![Field {
-                        number: 4,
-                        value: Value::Varint(12345)
-                    }]),
+                    value: Value::Message(
+                        vec![Field {
+                            number: 4,
+                            value: Value::Varint(12345)
+                        }],
+                        Some(vec![32, 12345])
+                    ),
                 },
             ]
         );
@@ -296,7 +329,11 @@ mod tests {
     #[test]
     fn finds_numbers_by_path() {
         let fields = decode(&sample()).unwrap();
-        assert_eq!(find_number(&fields, 12345), vec!["3.4".to_string()]);
+        // Field 3's bytes also read as the packed list [32, 12345].
+        assert_eq!(
+            find_number(&fields, 12345),
+            vec!["3".to_string(), "3.4".to_string()]
+        );
         assert_eq!(find_number(&fields, 150), vec!["1".to_string()]);
         assert_eq!(find_number(&fields, 7), Vec::<String>::new());
     }
@@ -309,6 +346,37 @@ mod tests {
             value: Value::Varint(150),
         }];
         assert_eq!(find_number(&fields, 75), vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn finds_numbers_in_packed_lists() {
+        // Field 1, length 5: packed [999, 11662] (e7 07, 8e 5b).
+        let fields = decode(&[0x0a, 0x04, 0xe7, 0x07, 0x8e, 0x5b]).unwrap();
+        assert_eq!(
+            fields,
+            vec![Field {
+                number: 1,
+                value: Value::Packed(vec![999, 11662])
+            }]
+        );
+        assert_eq!(find_number(&fields, 11662), vec!["1".to_string()]);
+        assert_eq!(Tree(&fields).to_string(), "1: [999, 11662]\n");
+    }
+
+    #[test]
+    fn finds_numbers_in_packed_lists_that_also_parse_as_messages() {
+        // Packed [1000, 5]: e8 07 05 also reads as field 125 = 5.
+        let fields = decode(&[0x0a, 0x03, 0xe8, 0x07, 0x05]).unwrap();
+        assert_eq!(find_number(&fields, 1000), vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn finds_numbers_stored_as_doubles() {
+        let fields = vec![Field {
+            number: 2,
+            value: Value::Fixed64(1222.0_f64.to_bits()),
+        }];
+        assert_eq!(find_number(&fields, 1222), vec!["2".to_string()]);
     }
 
     #[test]
