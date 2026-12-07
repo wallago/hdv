@@ -4,6 +4,18 @@ import 'just/common.just'
 default:
     @just --list
 
+# Sniff game traffic live; capturing needs root, so it asks for sudo. Usage: just sniffer::sniff [ARGS]
+[group('dev')]
+sniff *ARGS:
+    cargo build --quiet
+    sudo ../../target/debug/sniffer -v {{ ARGS }}
+
+# Decode a recorded capture. Usage: just sniffer::replay hdv.pcap [ARGS]
+[group('dev')]
+[no-cd]
+replay FILE *ARGS:
+    cargo run --quiet --manifest-path {{ source_directory() }}/Cargo.toml -- -v --read {{ FILE }} {{ ARGS }}
+
 # Run every check before pushing
 [group('ci')]
 ci:

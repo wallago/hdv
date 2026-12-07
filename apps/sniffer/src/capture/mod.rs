@@ -1,0 +1,472 @@
+//! Passive capture of Dofus game traffic.
+//!
+//! This only ever *reads* copies of packets the kernel hands to libpcap: it
+//! never sends, injects or changes anything, so the game can't tell it's
+//! there. Each packet goes through three steps:
+//!
+//! 1. [`packet`] peels the link, IP and TCP headers off, keeping the data;
+//! 2. [`stream`] glues each connection's data back together and cuts it into
+//!    length-prefixed frames, one game message each;
+//! 3. [`proto`] decodes each frame as protobuf, without a schema, so we can
+//!    see its type names and numbers.
+
+mod hdv;
+mod packet;
+pub(crate) mod proto;
+pub(crate) mod stream;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use pcap::{Activated, Capture, Linktype};
+use serde::Deserialize;
+
+use self::{
+    packet::{Endpoint, Segment},
+    proto::{Tree, hex},
+    stream::{Push, Stream},
+};
+use crate::prelude::*;
+
+/// How long to nap when no packet is waiting, before checking again (and
+/// checking for Ctrl-C). libpcap's own read timeout never fires on a quiet
+/// Linux link, so we poll in non-blocking mode instead.
+const IDLE: Duration = Duration::from_millis(20);
+
+/// Prefix Ankama puts on the protobuf type name of every message.
+const TYPE_PREFIX: &str = "type.ankama.com/";
+
+/// The `[capture]` table of the config file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CaptureConfig {
+    /// Network interface to listen on; `any` means all of them (Linux).
+    pub(crate) interface: String,
+    /// TCP port of the Dofus game server.
+    pub(crate) port: u16,
+    /// Type name of the message carrying HDV prices (it changes with game
+    /// updates; find the new one with `--find <price>`).
+    pub(crate) prices_message: String,
+    /// Type name of the message carrying every item's average HDV price,
+    /// sent once when the HDV opens.
+    pub(crate) averages_message: String,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            interface: "any".to_owned(),
+            port: 5555,
+            prices_message: "jzs".to_owned(),
+            averages_message: "isr".to_owned(),
+        }
+    }
+}
+
+/// Everything one capture run needs, from the config and the command line.
+#[derive(Clone, Debug)]
+pub(crate) struct Options {
+    /// Interface and port.
+    pub(crate) config: CaptureConfig,
+    /// Replay this pcap file instead of listening live.
+    pub(crate) read: Option<PathBuf>,
+    /// Numbers to look for in every frame (a price, an item id…).
+    pub(crate) find: Vec<u64>,
+    /// Where to write the average price table as CSV, when it's seen.
+    pub(crate) averages_csv: Option<PathBuf>,
+}
+
+/// Captures until the input ends or `stop` is set, then logs a summary.
+///
+/// # Errors
+///
+/// Returns an error if libpcap can't open the interface or file (often a
+/// missing `CAP_NET_RAW` permission), or rejects the filter.
+pub(crate) async fn run(options: Options, stop: Arc<AtomicBool>) -> Result<()> {
+    tokio::task::spawn_blocking(move || capture(&options, &stop)).await?
+}
+
+/// Opens the capture and pumps packets through a [`Sniffer`].
+fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
+    let filter = format!("tcp port {}", options.config.port);
+    let mut sniffer = Sniffer::new(
+        options.config.port,
+        options.find.clone(),
+        options.config.prices_message.clone(),
+    );
+    sniffer
+        .averages_message
+        .clone_from(&options.config.averages_message);
+    sniffer.averages_csv.clone_from(&options.averages_csv);
+    if let Some(path) = &options.read {
+        tracing::info!("Reading {} ({filter})", path.display());
+        let mut cap = Capture::from_file(path)?;
+        cap.filter(&filter, true)?;
+        pump(&mut cap, &mut sniffer, stop)?;
+    } else {
+        let interface = &options.config.interface;
+        tracing::info!("Listening on {interface} ({filter}); browse the HDV in game");
+        let mut cap = Capture::from_device(interface.as_str())?
+            .promisc(false)
+            .immediate_mode(true)
+            .open()?
+            .setnonblock()?;
+        cap.filter(&filter, true)?;
+        pump(&mut cap, &mut sniffer, stop)?;
+    }
+    sniffer.summary();
+    Ok(())
+}
+
+/// Feeds every packet of `cap` to `sniffer` until it ends or `stop` is set.
+fn pump<T: Activated + ?Sized>(
+    cap: &mut Capture<T>,
+    sniffer: &mut Sniffer,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let linktype = cap.get_datalink();
+    tracing::debug!("Link type {:?}", linktype.get_name());
+    while !stop.load(Ordering::Relaxed) {
+        match cap.next_packet() {
+            Ok(raw) => sniffer.packet(linktype, raw.data),
+            Err(pcap::Error::TimeoutExpired) => std::thread::sleep(IDLE),
+            Err(pcap::Error::NoMorePackets) => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Which way a frame travelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    /// From the game client to the server.
+    ToServer,
+    /// From the server to the game client.
+    ToClient,
+}
+
+impl Direction {
+    /// A short arrow for log lines.
+    fn arrow(self) -> &'static str {
+        match self {
+            Self::ToServer => "client → server",
+            Self::ToClient => "server → client",
+        }
+    }
+}
+
+/// Counters for the end-of-run summary.
+#[derive(Debug, Default)]
+struct Stats {
+    /// TCP packets carrying data.
+    packets: u64,
+    /// Frames cut from the streams.
+    frames: u64,
+    /// Frames that decoded as protobuf.
+    decoded: u64,
+    /// Times a stream lost step and was reset.
+    resyncs: u64,
+    /// HDV item prices read.
+    prices: u64,
+    /// Items in the last average price table seen.
+    averages: usize,
+}
+
+/// The decoding state for every connection seen so far.
+#[derive(Debug)]
+struct Sniffer {
+    /// The game server's port, to tell the two directions apart.
+    server_port: u16,
+    /// Numbers to flag, from `--find`.
+    find: Vec<u64>,
+    /// Type name of the HDV price message.
+    prices_message: String,
+    /// Type name of the average price table message.
+    averages_message: String,
+    /// Where to save the average price table.
+    averages_csv: Option<PathBuf>,
+    /// One stream per direction per connection.
+    streams: HashMap<(Endpoint, Endpoint), Stream>,
+    /// How many times each message type was seen, by name.
+    types: BTreeMap<String, u64>,
+    /// Running counters.
+    stats: Stats,
+}
+
+impl Sniffer {
+    /// A sniffer for a server on `server_port`.
+    fn new(server_port: u16, find: Vec<u64>, prices_message: String) -> Self {
+        Self {
+            server_port,
+            find,
+            prices_message,
+            averages_message: CaptureConfig::default().averages_message,
+            averages_csv: None,
+            streams: HashMap::new(),
+            types: BTreeMap::new(),
+            stats: Stats::default(),
+        }
+    }
+
+    /// Handles one captured packet.
+    fn packet(&mut self, linktype: Linktype, data: &[u8]) {
+        let Some(segment) = packet::parse(linktype, data) else {
+            return;
+        };
+        let key = (segment.from, segment.to);
+        if segment.rst {
+            self.streams.remove(&key);
+            return;
+        }
+        let stream = self.streams.entry(key).or_default();
+        if segment.syn {
+            stream.syn(segment.seq);
+            return;
+        }
+        if !segment.payload.is_empty() {
+            self.stats.packets += 1;
+            let direction = if segment.from.port == self.server_port {
+                Direction::ToClient
+            } else {
+                Direction::ToServer
+            };
+            self.segment(&key, direction, &segment);
+        }
+        // A FIN can carry the last bytes, so drop the stream only after them.
+        if segment.fin {
+            self.streams.remove(&key);
+        }
+    }
+
+    /// Adds a data segment to its stream and handles the frames it completes.
+    fn segment(&mut self, key: &(Endpoint, Endpoint), direction: Direction, segment: &Segment<'_>) {
+        let Some(stream) = self.streams.get_mut(key) else {
+            return;
+        };
+        match stream.push(segment.seq, segment.payload) {
+            Push::Gap => {
+                self.stats.resyncs += 1;
+                tracing::debug!("{}: missed packets, resyncing", direction.arrow());
+            }
+            Push::Duplicate => return,
+            Push::InOrder => {}
+        }
+        let mut frames = Vec::new();
+        let mut desynced = false;
+        while let Some(next) = stream.next_frame() {
+            let frame = match next {
+                Ok(frame) => frame,
+                Err(len) => {
+                    tracing::debug!("{}: length {len} is too big, resyncing", direction.arrow());
+                    desynced = true;
+                    break;
+                }
+            };
+            if let Some(fields) = proto::decode(&frame) {
+                frames.push((frame.len(), fields));
+                continue;
+            }
+            // Not protobuf: we're mid-message, or the framing guess is
+            // wrong. Drop the rest and wait for the next packet to start
+            // clean.
+            self.stats.frames += 1;
+            tracing::debug!(
+                "{}: {} B frame isn't protobuf: {}",
+                direction.arrow(),
+                frame.len(),
+                hex(&frame[..frame.len().min(32)])
+            );
+            desynced = true;
+            stream.reset();
+            break;
+        }
+        if desynced {
+            self.stats.resyncs += 1;
+        }
+        for (len, fields) in frames {
+            self.frame(direction, len, &fields);
+        }
+    }
+
+    /// Logs one decoded frame.
+    fn frame(&mut self, direction: Direction, len: usize, fields: &[proto::Field]) {
+        self.stats.frames += 1;
+        self.stats.decoded += 1;
+        let names: Vec<&str> = proto::texts(fields)
+            .into_iter()
+            .filter_map(|text| text.strip_prefix(TYPE_PREFIX))
+            .collect();
+        for name in &names {
+            let count = self.types.entry((*name).to_owned()).or_default();
+            if *count == 0 {
+                tracing::info!("New message type: {name}");
+            }
+            *count += 1;
+        }
+        let label = if names.is_empty() {
+            "?".to_owned()
+        } else {
+            names.join(" > ")
+        };
+        tracing::info!("{} {len:>6} B  {label}", direction.arrow());
+        tracing::debug!("\n{}", Tree(fields));
+
+        for item in hdv::prices(fields, &self.prices_message) {
+            self.stats.prices += 1;
+            tracing::warn!("HDV {item}");
+        }
+        let averages = hdv::averages(fields, &self.averages_message);
+        if !averages.is_empty() {
+            self.averages(&averages);
+        }
+
+        for needle in &self.find {
+            let paths = proto::find_number(fields, *needle);
+            if !paths.is_empty() {
+                tracing::warn!(
+                    "Found {needle} in {label} ({}) at field {}\n{}",
+                    direction.arrow(),
+                    paths.join(", "),
+                    Tree(fields)
+                );
+            }
+        }
+    }
+
+    /// Reports an average price table, and saves it if asked to.
+    fn averages(&mut self, averages: &[(u64, u64)]) {
+        self.stats.averages = averages.len();
+        let Some(path) = &self.averages_csv else {
+            tracing::warn!(
+                "HDV average prices for {} items (save them with --averages <FILE>)",
+                averages.len()
+            );
+            return;
+        };
+        let mut csv = String::from("item,average_price\n");
+        for (item, price) in averages {
+            // Writing to a String can't fail.
+            let _ = writeln!(csv, "{item},{price}");
+        }
+        match std::fs::write(path, csv) {
+            Ok(()) => tracing::warn!(
+                "HDV average prices for {} items saved to {}",
+                averages.len(),
+                path.display()
+            ),
+            Err(error) => tracing::error!("Can't write {}: {error}", path.display()),
+        }
+    }
+
+    /// Logs what the run saw, most frequent message types first.
+    fn summary(&self) {
+        let Stats {
+            packets,
+            frames,
+            decoded,
+            resyncs,
+            prices,
+            averages,
+        } = self.stats;
+        tracing::info!(
+            "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
+        );
+        tracing::info!("{prices} HDV item prices read, {averages} average prices");
+        let mut types: Vec<_> = self.types.iter().collect();
+        types.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        for (name, count) in types {
+            tracing::info!("{count:>6} × {name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use super::*;
+
+    /// A client and a server endpoint on the game port.
+    fn endpoints() -> (Endpoint, Endpoint) {
+        let client = Endpoint {
+            ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)),
+            port: 40000,
+        };
+        let server = Endpoint {
+            ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            port: 5555,
+        };
+        (client, server)
+    }
+
+    #[test]
+    fn counts_type_names_across_split_segments() {
+        let (client, server) = endpoints();
+        let mut sniffer = Sniffer::new(5555, vec![42], "jzs".to_owned());
+        let key = (server, client);
+        sniffer.streams.insert(key, Stream::default());
+
+        // { 1: "type.ankama.com/abc", 2: 42 } with its varint length first.
+        let mut message = vec![0x0a, 19];
+        message.extend_from_slice(b"type.ankama.com/abc");
+        message.extend_from_slice(&[0x10, 42]);
+        let mut wire = vec![u8::try_from(message.len()).unwrap()];
+        wire.extend_from_slice(&message);
+
+        let (head, tail) = wire.split_at(5);
+        let first = Segment {
+            from: server,
+            to: client,
+            seq: 1,
+            syn: false,
+            fin: false,
+            rst: false,
+            payload: head,
+        };
+        sniffer.segment(&key, Direction::ToClient, &first);
+        assert_eq!(sniffer.stats.decoded, 0);
+        let second = Segment {
+            from: server,
+            to: client,
+            seq: 6,
+            syn: false,
+            fin: false,
+            rst: false,
+            payload: tail,
+        };
+        sniffer.segment(&key, Direction::ToClient, &second);
+
+        assert_eq!(sniffer.stats.decoded, 1);
+        assert_eq!(sniffer.types.get("abc"), Some(&1));
+    }
+
+    #[test]
+    fn non_protobuf_frames_resync() {
+        let (client, server) = endpoints();
+        let mut sniffer = Sniffer::new(5555, Vec::new(), "jzs".to_owned());
+        let key = (client, server);
+        sniffer.streams.insert(key, Stream::default());
+        // Length 2, then a tag for field 0, which protobuf forbids.
+        let bad = Segment {
+            from: client,
+            to: server,
+            seq: 1,
+            syn: false,
+            fin: false,
+            rst: false,
+            payload: &[2, 0x00, 0x00],
+        };
+        sniffer.segment(&key, Direction::ToServer, &bad);
+        assert_eq!(sniffer.stats.decoded, 0);
+        assert_eq!(sniffer.stats.resyncs, 1);
+    }
+}

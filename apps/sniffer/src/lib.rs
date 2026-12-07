@@ -4,6 +4,8 @@
 pub mod app;
 /// Command-line arguments parser.
 pub mod args;
+/// Passive capture and decoding of game traffic.
+pub(crate) mod capture;
 /// Config file.
 pub mod config;
 /// Error handler implementation.
@@ -13,9 +15,14 @@ pub mod help;
 /// Common types that can be glob-imported for convenience.
 pub mod prelude;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use prelude::*;
 
-use crate::config::Config;
+use crate::{capture::Options, config::Config};
 
 /// Runs `sniffer`.
 ///
@@ -28,10 +35,31 @@ pub async fn run(args: &Args) -> Result<()> {
     let config = Config::load(args.config.as_deref())?;
     tracing::debug!("Loaded {config:?}");
 
+    let mut capture_config = config.capture;
+    if let Some(interface) = &args.interface {
+        capture_config.interface.clone_from(interface);
+    }
+    if let Some(port) = args.port {
+        capture_config.port = port;
+    }
+    let options = Options {
+        config: capture_config,
+        read: args.read.clone(),
+        find: args.find.clone(),
+        averages_csv: args.averages.clone(),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let capture = capture::run(options, Arc::clone(&stop));
+    tokio::pin!(capture);
+
     // Runs until Ctrl-C or until any component stops.
     tokio::select! {
+        result = &mut capture => result?,
         result = tokio::signal::ctrl_c() => {
             tracing::info!("Interrupted: {:?}", result);
+            // Let the capture finish its current read and log its summary.
+            stop.store(true, Ordering::Relaxed);
+            capture.await?;
         },
     }
     Ok(())

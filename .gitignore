@@ -27,3 +27,8 @@ dist/
 
 # ── Local development environment ────────────────────────────
 .direnv/
+
+# ── Sniffer ──────────────────────────────────────────────────
+# Packet captures hold a whole game session, login included.
+*.pcap
+*.pcapng

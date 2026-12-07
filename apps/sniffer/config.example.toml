@@ -1,0 +1,15 @@
+# Example config for `sniffer`. Copy it to ~/.config/sniffer/config.toml, or
+# pass it with `--config`. Every key is optional; these are the defaults.
+
+[capture]
+# Network interface to listen on. `any` listens on all of them (Linux only).
+interface = "any"
+# TCP port of the Dofus game server.
+port = 5555
+# Type name of the message carrying HDV prices. Ankama renames messages with
+# game updates: if prices stop showing, find the new name with
+# `--find <a price you see in game>`.
+prices_message = "jzs"
+# Type name of the message holding every item's average price, sent when the
+# HDV opens. Same caveat as above.
+averages_message = "isr"

@@ -27,7 +27,16 @@ fn help_lists_the_flags() -> std::io::Result<()> {
     let out = run(&["--help"])?;
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    for flag in ["--config", "--verbose", "--version"] {
+    for flag in [
+        "--config",
+        "--verbose",
+        "--version",
+        "--interface",
+        "--port",
+        "--read",
+        "--find",
+        "--averages",
+    ] {
         assert!(stdout.contains(flag), "{flag} missing from:\n{stdout}");
     }
     Ok(())

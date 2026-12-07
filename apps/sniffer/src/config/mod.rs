@@ -4,13 +4,14 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::prelude::*;
+use crate::{capture::CaptureConfig, prelude::*};
 
 /// Configuration loaded from `config.toml`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
-    // One table per component, from the options picked at scaffold time.
+    /// `[capture]`: where to listen for game traffic.
+    pub(crate) capture: CaptureConfig,
 }
 
 impl Config {
@@ -96,6 +97,22 @@ mod tests {
         let result = Config::from_file(&path);
         assert!(matches!(&result, Err(Error::Config(_))), "{result:?}");
         Ok(())
+    }
+
+    #[test]
+    fn capture_table_is_read() -> Result<()> {
+        let path = write_config("capture", "[capture]\ninterface = \"eth0\"\nport = 443\n")?;
+        let config = Config::from_file(&path)?;
+        assert_eq!(config.capture.interface, "eth0");
+        assert_eq!(config.capture.port, 443);
+        Ok(())
+    }
+
+    #[test]
+    fn capture_defaults_to_any_interface_and_game_port() {
+        let config = Config::default();
+        assert_eq!(config.capture.interface, "any");
+        assert_eq!(config.capture.port, 5555);
     }
 
     #[test]
