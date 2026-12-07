@@ -10,6 +10,7 @@
 //! 3. [`proto`] decodes each frame as protobuf, without a schema, so we can
 //!    see its type names and numbers.
 
+mod hdv;
 mod packet;
 pub(crate) mod proto;
 pub(crate) mod stream;
@@ -50,6 +51,9 @@ pub(crate) struct CaptureConfig {
     pub(crate) interface: String,
     /// TCP port of the Dofus game server.
     pub(crate) port: u16,
+    /// Type name of the message carrying HDV prices (it changes with game
+    /// updates; find the new one with `--find <price>`).
+    pub(crate) prices_message: String,
 }
 
 impl Default for CaptureConfig {
@@ -57,6 +61,7 @@ impl Default for CaptureConfig {
         Self {
             interface: "any".to_owned(),
             port: 5555,
+            prices_message: "jzs".to_owned(),
         }
     }
 }
@@ -85,7 +90,11 @@ pub(crate) async fn run(options: Options, stop: Arc<AtomicBool>) -> Result<()> {
 /// Opens the capture and pumps packets through a [`Sniffer`].
 fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
     let filter = format!("tcp port {}", options.config.port);
-    let mut sniffer = Sniffer::new(options.config.port, options.find.clone());
+    let mut sniffer = Sniffer::new(
+        options.config.port,
+        options.find.clone(),
+        options.config.prices_message.clone(),
+    );
     if let Some(path) = &options.read {
         tracing::info!("Reading {} ({filter})", path.display());
         let mut cap = Capture::from_file(path)?;
@@ -155,6 +164,8 @@ struct Stats {
     decoded: u64,
     /// Times a stream lost step and was reset.
     resyncs: u64,
+    /// HDV item prices read.
+    prices: u64,
 }
 
 /// The decoding state for every connection seen so far.
@@ -164,6 +175,8 @@ struct Sniffer {
     server_port: u16,
     /// Numbers to flag, from `--find`.
     find: Vec<u64>,
+    /// Type name of the HDV price message.
+    prices_message: String,
     /// One stream per direction per connection.
     streams: HashMap<(Endpoint, Endpoint), Stream>,
     /// How many times each message type was seen, by name.
@@ -174,10 +187,11 @@ struct Sniffer {
 
 impl Sniffer {
     /// A sniffer for a server on `server_port`.
-    fn new(server_port: u16, find: Vec<u64>) -> Self {
+    fn new(server_port: u16, find: Vec<u64>, prices_message: String) -> Self {
         Self {
             server_port,
             find,
+            prices_message,
             streams: HashMap::new(),
             types: BTreeMap::new(),
             stats: Stats::default(),
@@ -287,6 +301,11 @@ impl Sniffer {
         tracing::info!("{} {len:>6} B  {label}", direction.arrow());
         tracing::debug!("\n{}", Tree(fields));
 
+        for item in hdv::prices(fields, &self.prices_message) {
+            self.stats.prices += 1;
+            tracing::warn!("HDV {item}");
+        }
+
         for needle in &self.find {
             let paths = proto::find_number(fields, *needle);
             if !paths.is_empty() {
@@ -307,10 +326,12 @@ impl Sniffer {
             frames,
             decoded,
             resyncs,
+            prices,
         } = self.stats;
         tracing::info!(
             "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
         );
+        tracing::info!("{prices} HDV item prices read");
         let mut types: Vec<_> = self.types.iter().collect();
         types.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         for (name, count) in types {
@@ -341,7 +362,7 @@ mod tests {
     #[test]
     fn counts_type_names_across_split_segments() {
         let (client, server) = endpoints();
-        let mut sniffer = Sniffer::new(5555, vec![42]);
+        let mut sniffer = Sniffer::new(5555, vec![42], "jzs".to_owned());
         let key = (server, client);
         sniffer.streams.insert(key, Stream::default());
 
@@ -382,7 +403,7 @@ mod tests {
     #[test]
     fn non_protobuf_frames_resync() {
         let (client, server) = endpoints();
-        let mut sniffer = Sniffer::new(5555, Vec::new());
+        let mut sniffer = Sniffer::new(5555, Vec::new(), "jzs".to_owned());
         let key = (client, server);
         sniffer.streams.insert(key, Stream::default());
         // Length 2, then a tag for field 0, which protobuf forbids.

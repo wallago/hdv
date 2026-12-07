@@ -133,6 +133,20 @@ fn packed(mut bytes: &[u8]) -> Option<Vec<u64>> {
     (!values.is_empty()).then_some(values)
 }
 
+/// A value read as a packed list of integers, whatever the decoder first
+/// guessed it was (short lists can look like text or a message).
+pub(crate) fn packed_reading(value: &Value) -> Option<Vec<u64>> {
+    match value {
+        Value::Packed(values) | Value::Message(_, Some(values)) => Some(values.clone()),
+        Value::Text(text) => packed(text.as_bytes()),
+        Value::Varint(_)
+        | Value::Fixed64(_)
+        | Value::Fixed32(_)
+        | Value::Message(_, None)
+        | Value::Bytes(_) => None,
+    }
+}
+
 /// Every text value in `fields`, depth first.
 pub(crate) fn texts(fields: &[Field]) -> Vec<&str> {
     let mut found = Vec::new();

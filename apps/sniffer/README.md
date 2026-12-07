@@ -88,6 +88,19 @@ frequent first.
 `-vv` prints the tree of *every* message, which is a lot, but is the way to
 explore what else a message holds (item ids, quantities…).
 
+### Prices
+
+The prices are in the message the server sends when you open an item in the
+HDV (`jzs` at the time of writing). Each one is printed as:
+
+```text
+WARN HDV item 16487 (type 38):  x1 999  x10 11 662  x100 167 659  x1000 1 999 999
+```
+
+Ankama renames messages with game updates. If those lines stop showing,
+find the new name with `--find` and a price you see, then set it as
+`prices_message` in the config (see `config.example.toml`).
+
 ### Recording a session to replay
 
 Record once, replay as often as you like without the game running:

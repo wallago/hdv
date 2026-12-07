@@ -6,3 +6,7 @@
 interface = "any"
 # TCP port of the Dofus game server.
 port = 5555
+# Type name of the message carrying HDV prices. Ankama renames messages with
+# game updates: if prices stop showing, find the new name with
+# `--find <a price you see in game>`.
+prices_message = "jzs"
