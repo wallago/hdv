@@ -97,9 +97,16 @@ HDV (`jzs` at the time of writing). Each one is printed as:
 WARN HDV item 16487 (type 38):  x1 999  x10 11 662  x100 167 659  x1000 1 999 999
 ```
 
+Opening the HDV also sends the **average price of every item** at once
+(`isr`). Save that table to a CSV file with:
+
+```sh
+just sniffer::sniff --averages ~/averages.csv
+```
+
 Ankama renames messages with game updates. If those lines stop showing,
 find the new name with `--find` and a price you see, then set it as
-`prices_message` in the config (see `config.example.toml`).
+`prices_message` or `averages_message` in the config (see `config.example.toml`).
 
 ### Recording a session to replay
 

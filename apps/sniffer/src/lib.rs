@@ -46,6 +46,7 @@ pub async fn run(args: &Args) -> Result<()> {
         config: capture_config,
         read: args.read.clone(),
         find: args.find.clone(),
+        averages_csv: args.averages.clone(),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let capture = capture::run(options, Arc::clone(&stop));

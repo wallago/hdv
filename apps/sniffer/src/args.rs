@@ -44,6 +44,11 @@ pub struct Args {
     /// Repeat it to look for several.
     #[arg(short, long, value_name = "NUMBER")]
     pub find: Vec<u64>,
+
+    /// Save every item's average HDV price to this CSV file, when the game
+    /// receives them (on opening the HDV).
+    #[arg(short, long, value_name = "FILE")]
+    pub averages: Option<std::path::PathBuf>,
 }
 
 impl Args {

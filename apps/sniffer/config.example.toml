@@ -10,3 +10,6 @@ port = 5555
 # game updates: if prices stop showing, find the new name with
 # `--find <a price you see in game>`.
 prices_message = "jzs"
+# Type name of the message holding every item's average price, sent when the
+# HDV opens. Same caveat as above.
+averages_message = "isr"

@@ -17,6 +17,7 @@ pub(crate) mod stream;
 
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt::Write as _,
     path::PathBuf,
     sync::{
         Arc,
@@ -54,6 +55,9 @@ pub(crate) struct CaptureConfig {
     /// Type name of the message carrying HDV prices (it changes with game
     /// updates; find the new one with `--find <price>`).
     pub(crate) prices_message: String,
+    /// Type name of the message carrying every item's average HDV price,
+    /// sent once when the HDV opens.
+    pub(crate) averages_message: String,
 }
 
 impl Default for CaptureConfig {
@@ -62,6 +66,7 @@ impl Default for CaptureConfig {
             interface: "any".to_owned(),
             port: 5555,
             prices_message: "jzs".to_owned(),
+            averages_message: "isr".to_owned(),
         }
     }
 }
@@ -75,6 +80,8 @@ pub(crate) struct Options {
     pub(crate) read: Option<PathBuf>,
     /// Numbers to look for in every frame (a price, an item id…).
     pub(crate) find: Vec<u64>,
+    /// Where to write the average price table as CSV, when it's seen.
+    pub(crate) averages_csv: Option<PathBuf>,
 }
 
 /// Captures until the input ends or `stop` is set, then logs a summary.
@@ -95,6 +102,10 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
         options.find.clone(),
         options.config.prices_message.clone(),
     );
+    sniffer
+        .averages_message
+        .clone_from(&options.config.averages_message);
+    sniffer.averages_csv.clone_from(&options.averages_csv);
     if let Some(path) = &options.read {
         tracing::info!("Reading {} ({filter})", path.display());
         let mut cap = Capture::from_file(path)?;
@@ -166,6 +177,8 @@ struct Stats {
     resyncs: u64,
     /// HDV item prices read.
     prices: u64,
+    /// Items in the last average price table seen.
+    averages: usize,
 }
 
 /// The decoding state for every connection seen so far.
@@ -177,6 +190,10 @@ struct Sniffer {
     find: Vec<u64>,
     /// Type name of the HDV price message.
     prices_message: String,
+    /// Type name of the average price table message.
+    averages_message: String,
+    /// Where to save the average price table.
+    averages_csv: Option<PathBuf>,
     /// One stream per direction per connection.
     streams: HashMap<(Endpoint, Endpoint), Stream>,
     /// How many times each message type was seen, by name.
@@ -192,6 +209,8 @@ impl Sniffer {
             server_port,
             find,
             prices_message,
+            averages_message: CaptureConfig::default().averages_message,
+            averages_csv: None,
             streams: HashMap::new(),
             types: BTreeMap::new(),
             stats: Stats::default(),
@@ -305,6 +324,10 @@ impl Sniffer {
             self.stats.prices += 1;
             tracing::warn!("HDV {item}");
         }
+        let averages = hdv::averages(fields, &self.averages_message);
+        if !averages.is_empty() {
+            self.averages(&averages);
+        }
 
         for needle in &self.find {
             let paths = proto::find_number(fields, *needle);
@@ -319,6 +342,31 @@ impl Sniffer {
         }
     }
 
+    /// Reports an average price table, and saves it if asked to.
+    fn averages(&mut self, averages: &[(u64, u64)]) {
+        self.stats.averages = averages.len();
+        let Some(path) = &self.averages_csv else {
+            tracing::warn!(
+                "HDV average prices for {} items (save them with --averages <FILE>)",
+                averages.len()
+            );
+            return;
+        };
+        let mut csv = String::from("item,average_price\n");
+        for (item, price) in averages {
+            // Writing to a String can't fail.
+            let _ = writeln!(csv, "{item},{price}");
+        }
+        match std::fs::write(path, csv) {
+            Ok(()) => tracing::warn!(
+                "HDV average prices for {} items saved to {}",
+                averages.len(),
+                path.display()
+            ),
+            Err(error) => tracing::error!("Can't write {}: {error}", path.display()),
+        }
+    }
+
     /// Logs what the run saw, most frequent message types first.
     fn summary(&self) {
         let Stats {
@@ -327,11 +375,12 @@ impl Sniffer {
             decoded,
             resyncs,
             prices,
+            averages,
         } = self.stats;
         tracing::info!(
             "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
         );
-        tracing::info!("{prices} HDV item prices read");
+        tracing::info!("{prices} HDV item prices read, {averages} average prices");
         let mut types: Vec<_> = self.types.iter().collect();
         types.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         for (name, count) in types {

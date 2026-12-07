@@ -58,31 +58,48 @@ impl std::fmt::Display for ItemPrices {
     }
 }
 
-/// Finds every price message of type `type_name` inside `fields`, at any
-/// depth, and reads the items it lists.
-pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<ItemPrices> {
+/// Reads every average price table of type `type_name` inside `fields`, as
+/// `(item id, average price)` pairs.
+///
+/// The table is `{ 1: "type.ankama.com/isr", 2 { 3 { 1: item, 2: price } … } }`
+/// and holds every item that has an average price.
+pub(crate) fn averages(fields: &[Field], type_name: &str) -> Vec<(u64, u64)> {
     let full = format!("{TYPE_PREFIX}{type_name}");
     let mut found = Vec::new();
-    visit(fields, &full, &mut found);
+    for body in bodies(fields, &full) {
+        found.extend(
+            messages(body, 3).filter_map(|entry| Some((varint(entry, 1)?, varint(entry, 2)?))),
+        );
+    }
     found
 }
 
-/// Looks for `{ 1: "<full>", 2 { … } }` in `fields` and below.
-fn visit(fields: &[Field], full: &str, found: &mut Vec<ItemPrices>) {
+/// The bodies (field 2) of every message of type `full`, at any depth.
+fn bodies<'a>(fields: &'a [Field], full: &str) -> Vec<&'a [Field]> {
     let is_ours = fields.iter().any(|field| {
         field.number == 1 && matches!(&field.value, Value::Text(text) if text == full)
     });
     if is_ours {
-        for body in messages(fields, 2) {
-            found.extend(messages(body, 1).filter_map(item));
-        }
-        return;
+        return messages(fields, 2).collect();
     }
-    for field in fields {
-        if let Value::Message(inner, _) = &field.value {
-            visit(inner, full, found);
-        }
-    }
+    fields
+        .iter()
+        .filter_map(|field| match &field.value {
+            Value::Message(inner, _) => Some(bodies(inner, full)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Finds every price message of type `type_name` inside `fields`, at any
+/// depth, and reads the items it lists.
+pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<ItemPrices> {
+    let full = format!("{TYPE_PREFIX}{type_name}");
+    bodies(fields, &full)
+        .into_iter()
+        .flat_map(|body| messages(body, 1).filter_map(item))
+        .collect()
 }
 
 /// Reads one item entry: `{ 1: item, 2: [prices], 4: type }`.
@@ -208,6 +225,21 @@ mod tests {
                 prices: vec![999, 11662, 167_659, 1_999_999]
             }]
         );
+    }
+
+    #[test]
+    fn reads_the_average_price_table() {
+        let entry =
+            |item, price| bytes_field(3, &[int_field(1, item), int_field(2, price)].concat());
+        let body = [entry(16487, 1222), entry(303, 307)].concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/isr"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        let fields = decode(&bytes_field(3, &bytes_field(1, &any))).unwrap();
+        assert_eq!(averages(&fields, "isr"), vec![(16487, 1222), (303, 307)]);
+        assert_eq!(averages(&fields, "jzs"), Vec::new());
     }
 
     #[test]
