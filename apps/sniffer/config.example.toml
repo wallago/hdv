@@ -13,3 +13,17 @@ prices_message = "jzs"
 # Type name of the message holding every item's average price, sent when the
 # HDV opens. Same caveat as above.
 averages_message = "isr"
+
+[supabase]
+# Supabase project to store prices in. Leave it out (or empty) to only print
+# them.
+# url = "https://<project ref>.supabase.co"
+# File holding the project's secret key (Project settings > API keys), e.g. a
+# sops-nix secret. Without it, the key is read from $SUPABASE_SECRET_KEY.
+# Never commit the key.
+# key_file = "/run/secrets/sniffer-supabase-key"
+# Where batches wait when Supabase can't be reached; they're sent on the next
+# upload. Defaults to ~/.local/share/sniffer/pending.jsonl.
+# pending_file = "/var/lib/sniffer/pending.jsonl"
+# Seconds between two uploads.
+# every = 10

@@ -14,6 +14,8 @@ pub mod error;
 pub mod help;
 /// Common types that can be glob-imported for convenience.
 pub mod prelude;
+/// Sending prices to Supabase.
+pub(crate) mod upload;
 
 use std::sync::{
     Arc,
@@ -42,11 +44,16 @@ pub async fn run(args: &Args) -> Result<()> {
     if let Some(port) = args.port {
         capture_config.port = port;
     }
+    let (uploader, records) = match upload::start(&config.supabase)? {
+        Some((uploader, records)) => (Some(uploader), Some(records)),
+        None => (None, None),
+    };
     let options = Options {
         config: capture_config,
         read: args.read.clone(),
         find: args.find.clone(),
         averages_csv: args.averages.clone(),
+        records,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let capture = capture::run(options, Arc::clone(&stop));
@@ -61,6 +68,11 @@ pub async fn run(args: &Args) -> Result<()> {
             stop.store(true, Ordering::Relaxed);
             capture.await?;
         },
+    }
+    // The capture is done, so the uploader's channel is closed: wait for it
+    // to send (or save) the last batch.
+    if let Some(uploader) = uploader {
+        uploader.await?;
     }
     Ok(())
 }

@@ -25,12 +25,16 @@ clap = { version = "4.6.6", features = [
 dirs = "6.0.0"
 etherparse = "0.21.1"
 pcap = "2.5.0"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
 thiserror = "2.0.19"
 tokio = { version = "1.52.3", features = ["full"] }
 toml = "1.1.4"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
 
 [dev-dependencies]
 pretty_assertions = "1.4.1"
