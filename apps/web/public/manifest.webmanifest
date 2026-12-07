@@ -1,6 +1,6 @@
 {
-  "name": "web",
-  "short_name": "web",
+  "name": "HDV deals",
+  "short_name": "HDV deals",
   "description": "Personal Dofus HDV price tracker.",
   "id": "./",
   "start_url": "./",

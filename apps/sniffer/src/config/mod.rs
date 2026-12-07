@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{capture::CaptureConfig, prelude::*};
+use crate::{capture::CaptureConfig, prelude::*, upload::SupabaseConfig};
 
 /// Configuration loaded from `config.toml`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -12,6 +12,8 @@ use crate::{capture::CaptureConfig, prelude::*};
 pub(crate) struct Config {
     /// `[capture]`: where to listen for game traffic.
     pub(crate) capture: CaptureConfig,
+    /// `[supabase]`: where to store prices.
+    pub(crate) supabase: SupabaseConfig,
 }
 
 impl Config {
@@ -113,6 +115,19 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.capture.interface, "any");
         assert_eq!(config.capture.port, 5555);
+    }
+
+    #[test]
+    fn supabase_table_is_read() -> Result<()> {
+        let path = write_config(
+            "supabase",
+            "[supabase]\nurl = \"https://abc.supabase.co\"\nkey_file = \"/run/secrets/key\"\n",
+        )?;
+        let config = Config::from_file(&path)?;
+        assert_eq!(config.supabase.url, "https://abc.supabase.co");
+        assert!(config.supabase.enabled());
+        assert!(!Config::default().supabase.enabled());
+        Ok(())
     }
 
     #[test]

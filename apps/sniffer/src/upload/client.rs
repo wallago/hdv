@@ -1,0 +1,169 @@
+//! The HTTP call to Supabase.
+
+use std::{sync::Arc, time::Duration};
+
+use ureq::{
+    Agent,
+    tls::{Certificate, RootCerts, TlsConfig},
+};
+
+use super::{Batch, Sink};
+
+/// How long one upload may take before it counts as failed.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Posts batches to the `ingest` function of a Supabase project, through its
+/// REST API (`/rest/v1/rpc/ingest`).
+pub(crate) struct Client {
+    /// The HTTP client.
+    agent: Agent,
+    /// Full URL of the `ingest` endpoint.
+    endpoint: String,
+    /// Secret key, sent as `apikey`.
+    key: String,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the key.
+        f.debug_struct("Client")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// A client for the project at `url`, like `https://<ref>.supabase.co`.
+    pub(crate) fn new(url: &str, key: &str) -> Self {
+        let certs = rustls_native_certs::load_native_certs();
+        for error in &certs.errors {
+            tracing::warn!("Skipping a system certificate: {error}");
+        }
+        let roots: Vec<Certificate<'static>> = certs
+            .certs
+            .iter()
+            .map(|der| Certificate::from_der(der.as_ref()).to_owned())
+            .collect();
+        // ring, not aws-lc-rs: aws-lc's OpenSSL licence isn't in deny.toml.
+        // ring lacks post-quantum key exchange, which prices don't need.
+        #[expect(deprecated, reason = "ring has no post-quantum key exchange")]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(Arc::new(provider))
+            .root_certs(RootCerts::new_with_certs(&roots))
+            .build();
+        let agent = Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        Self {
+            agent,
+            endpoint: format!("{}/rest/v1/rpc/ingest", url.trim_end_matches('/')),
+            key: key.to_owned(),
+        }
+    }
+}
+
+impl Sink for Client {
+    fn send(&self, batch: &Batch) -> Result<(), String> {
+        let body = serde_json::json!({ "batch": batch }).to_string();
+        let mut response = self
+            .agent
+            .post(&self.endpoint)
+            .header("apikey", &self.key)
+            .content_type("application/json")
+            .send(body)
+            .map_err(|error| error.to_string())?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        Err(format!("{status}: {text}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// Serves one request with `status`, and returns what it received.
+    fn serve_once(status: &str) -> std::io::Result<(String, thread::JoinHandle<String>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let status = status.to_owned();
+        let handle = thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return String::new();
+            };
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\n\r\nno");
+            let _ = reader.get_mut().write_all(reply.as_bytes());
+            format!("{head}\r\n{}", String::from_utf8_lossy(&body))
+        });
+        Ok((url, handle))
+    }
+
+    #[test]
+    fn posts_the_batch_with_the_key() -> std::io::Result<()> {
+        let (url, server) = serve_once("204 No Content")?;
+        let client = Client::new(&url, "sb_secret_abc");
+        assert_eq!(client.send(&Batch::default()), Ok(()));
+        let request = server.join().unwrap_or_default();
+        assert!(
+            request.starts_with("POST /rest/v1/rpc/ingest "),
+            "{request}"
+        );
+        assert!(request.contains("apikey: sb_secret_abc"), "{request}");
+        assert!(
+            request.ends_with(r#"{"batch":{"averages":[],"lots":[]}}"#),
+            "{request}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_status_fails() -> std::io::Result<()> {
+        let (url, server) = serve_once("401 Unauthorized")?;
+        let client = Client::new(&url, "bad");
+        let result = client.send(&Batch::default());
+        let _ = server.join();
+        assert!(
+            matches!(&result, Err(error) if error.starts_with("401")),
+            "{result:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn debug_hides_the_key() {
+        let client = Client::new("https://x.supabase.co/", "sb_secret_abc");
+        let debug = format!("{client:?}");
+        assert!(!debug.contains("sb_secret"), "{debug}");
+        assert!(debug.contains("https://x.supabase.co/rest/v1/rpc/ingest"));
+    }
+}

@@ -1,9 +1,9 @@
 # sniffer
 
 Watches the Dofus 3 game's network traffic while you play and prints the
-messages it can decode. This first version only *looks*: it's here to find
-out whether auction house (HDV) prices can be read off the wire, and in which
-message. Nothing is stored yet.
+messages it can decode, including auction house (HDV) prices. With a
+`[supabase]` table in its config, it also stores those prices in Supabase,
+where the web app ranks the deals.
 
 ## Is it safe for my account?
 
@@ -107,6 +107,28 @@ just sniffer::sniff --averages ~/averages.csv
 Ankama renames messages with game updates. If those lines stop showing,
 find the new name with `--find` and a price you see, then set it as
 `prices_message` or `averages_message` in the config (see `config.example.toml`).
+
+### Storing prices in Supabase
+
+Add the project to your config (see `config.example.toml`):
+
+```toml
+[supabase]
+url = "https://kphqqjsdrjmjnpkhjoih.supabase.co"
+key_file = "/run/secrets/sniffer-supabase-key"
+```
+
+The key is the project's **secret** key (Supabase dashboard, Project
+settings, API keys). It can write anything, so it stays on your PC: in a
+sops-nix or agenix secret named by `key_file`, or in `$SUPABASE_SECRET_KEY`
+(`just sniffer::sniff` keeps that variable through `sudo`). Never commit it.
+
+Every 10 seconds the sniffer sends what it read: the lot prices of each item
+you open, and the average price table when it changes. If Supabase can't be
+reached (no network, or the free project is paused after a week idle), the
+batch waits in `~/.local/share/sniffer/pending.jsonl` (root's, under `sudo`)
+and goes out first on the next upload, even in a later run. Replaying a
+capture uploads too, with the time it was recorded.
 
 ### Recording a session to replay
 

@@ -34,7 +34,10 @@ use self::{
     proto::{Tree, hex},
     stream::{Push, Stream},
 };
-use crate::prelude::*;
+use crate::{
+    prelude::*,
+    upload::{Averages, Lot, Record},
+};
 
 /// How long to nap when no packet is waiting, before checking again (and
 /// checking for Ctrl-C). libpcap's own read timeout never fires on a quiet
@@ -82,6 +85,8 @@ pub(crate) struct Options {
     pub(crate) find: Vec<u64>,
     /// Where to write the average price table as CSV, when it's seen.
     pub(crate) averages_csv: Option<PathBuf>,
+    /// Where to send what's read, to store it.
+    pub(crate) records: Option<std::sync::mpsc::Sender<Record>>,
 }
 
 /// Captures until the input ends or `stop` is set, then logs a summary.
@@ -106,6 +111,7 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
         .averages_message
         .clone_from(&options.config.averages_message);
     sniffer.averages_csv.clone_from(&options.averages_csv);
+    sniffer.records.clone_from(&options.records);
     if let Some(path) = &options.read {
         tracing::info!("Reading {} ({filter})", path.display());
         let mut cap = Capture::from_file(path)?;
@@ -136,7 +142,11 @@ fn pump<T: Activated + ?Sized>(
     tracing::debug!("Link type {:?}", linktype.get_name());
     while !stop.load(Ordering::Relaxed) {
         match cap.next_packet() {
-            Ok(raw) => sniffer.packet(linktype, raw.data),
+            Ok(raw) => {
+                let ts = raw.header.ts;
+                sniffer.now = ts.tv_sec * 1000 + ts.tv_usec / 1000;
+                sniffer.packet(linktype, raw.data);
+            }
             Err(pcap::Error::TimeoutExpired) => std::thread::sleep(IDLE),
             Err(pcap::Error::NoMorePackets) => break,
             Err(error) => return Err(error.into()),
@@ -198,6 +208,13 @@ struct Sniffer {
     streams: HashMap<(Endpoint, Endpoint), Stream>,
     /// How many times each message type was seen, by name.
     types: BTreeMap<String, u64>,
+    /// Where to send what's read, to store it.
+    records: Option<std::sync::mpsc::Sender<Record>>,
+    /// Capture time of the packet being handled, in milliseconds since the
+    /// Unix epoch.
+    now: i64,
+    /// The last average table sent, not to send the same one twice.
+    last_averages: Vec<(u64, u64)>,
     /// Running counters.
     stats: Stats,
 }
@@ -211,6 +228,9 @@ impl Sniffer {
             prices_message,
             averages_message: CaptureConfig::default().averages_message,
             averages_csv: None,
+            records: None,
+            now: 0,
+            last_averages: Vec::new(),
             streams: HashMap::new(),
             types: BTreeMap::new(),
             stats: Stats::default(),
@@ -323,6 +343,12 @@ impl Sniffer {
         for item in hdv::prices(fields, &self.prices_message) {
             self.stats.prices += 1;
             tracing::warn!("HDV {item}");
+            self.record(Record::Lot(Lot {
+                at: self.now,
+                item: item.item,
+                kind: item.kind,
+                prices: item.prices,
+            }));
         }
         let averages = hdv::averages(fields, &self.averages_message);
         if !averages.is_empty() {
@@ -342,9 +368,28 @@ impl Sniffer {
         }
     }
 
-    /// Reports an average price table, and saves it if asked to.
+    /// Hands `record` to the uploader, if there is one.
+    fn record(&mut self, record: Record) {
+        let Some(records) = &self.records else {
+            return;
+        };
+        if records.send(record).is_err() {
+            tracing::error!("The uploader stopped: prices are no longer stored");
+            self.records = None;
+        }
+    }
+
+    /// Reports an average price table, saves it if asked to, and sends it
+    /// unless it's the same as the last one.
     fn averages(&mut self, averages: &[(u64, u64)]) {
         self.stats.averages = averages.len();
+        if self.last_averages != averages {
+            self.last_averages = averages.to_vec();
+            self.record(Record::Averages(Averages {
+                at: self.now,
+                items: averages.to_vec(),
+            }));
+        }
         let Some(path) = &self.averages_csv else {
             tracing::warn!(
                 "HDV average prices for {} items (save them with --averages <FILE>)",
@@ -468,5 +513,31 @@ mod tests {
         sniffer.segment(&key, Direction::ToServer, &bad);
         assert_eq!(sniffer.stats.decoded, 0);
         assert_eq!(sniffer.stats.resyncs, 1);
+    }
+
+    #[test]
+    fn sends_each_average_table_once() {
+        let mut sniffer = Sniffer::new(5555, Vec::new(), "jzs".to_owned());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sniffer.records = Some(sender);
+        sniffer.now = 1_765_120_000_000;
+        sniffer.averages(&[(16487, 1222)]);
+        sniffer.averages(&[(16487, 1222)]);
+        sniffer.averages(&[(16487, 1300)]);
+        drop(sniffer);
+        let sent: Vec<Record> = receiver.iter().collect();
+        assert_eq!(
+            sent,
+            vec![
+                Record::Averages(Averages {
+                    at: 1_765_120_000_000,
+                    items: vec![(16487, 1222)]
+                }),
+                Record::Averages(Averages {
+                    at: 1_765_120_000_000,
+                    items: vec![(16487, 1300)]
+                }),
+            ]
+        );
     }
 }
