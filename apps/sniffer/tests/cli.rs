@@ -3,7 +3,7 @@
 use std::process::{Command, Output};
 
 /// The crate's binary, built by `cargo test`.
-const BIN: &str = env!("CARGO_BIN_EXE_sniffer");
+const BIN: &str = env!("CARGO_BIN_EXE_hdv");
 
 /// What `--version` prints first.
 const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));

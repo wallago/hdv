@@ -1,9 +1,9 @@
-//! Command line entry point for `sniffer`.
+//! Command line entry point for `hdv`.
 
 use std::process::exit;
 
 // One crate import, so rustfmt's ordering doesn't depend on the crate name.
-use sniffer::{prelude::*, version};
+use hdv::{prelude::*, version};
 
 /// Runs the crate and maps the outcome to a process exit code.
 #[tokio::main]
@@ -20,7 +20,7 @@ async fn main() {
     }
 
     tracing::info!("welcome into {}", version!());
-    match sniffer::run(&args).await {
+    match hdv::run(&args).await {
         Ok(()) => exit(0),
         Err(e) => {
             eprintln!("{e}");

@@ -1,4 +1,4 @@
-# Example config for `sniffer`. Copy it to ~/.config/sniffer/config.toml, or
+# Example config for `hdv`. Copy it to ~/.config/hdv/config.toml, or
 # pass it with `--config`. Every key is optional; these are the defaults.
 
 [capture]
@@ -21,9 +21,9 @@ averages_message = "isr"
 # File holding the project's secret key (Project settings > API keys), e.g. a
 # sops-nix secret. Without it, the key is read from $SUPABASE_SECRET_KEY.
 # Never commit the key.
-# key_file = "/run/secrets/sniffer-supabase-key"
+# key_file = "/run/secrets/hdv-supabase-key"
 # Where batches wait when Supabase can't be reached; they're sent on the next
-# upload. Defaults to ~/.local/share/sniffer/pending.jsonl.
-# pending_file = "/var/lib/sniffer/pending.jsonl"
+# upload. Defaults to ~/.local/share/hdv/pending.jsonl.
+# pending_file = "/var/lib/hdv/pending.jsonl"
 # Seconds between two uploads.
 # every = 10

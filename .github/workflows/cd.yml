@@ -48,7 +48,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           bins=(
-            "sniffer"
+            "hdv"
           )
           mkdir dist
           for bin in "${bins[@]}"; do

@@ -6,7 +6,7 @@
   release ? true,
 }:
 naersk'.buildPackage {
-  name = "sniffer";
+  name = "hdv";
   inherit src release;
 
   nativeBuildInputs = [ pkgs.pkg-config ];
@@ -17,6 +17,6 @@ naersk'.buildPackage {
       asl20
       mit
     ];
-    mainProgram = "sniffer";
+    mainProgram = "hdv";
   };
 }

@@ -11,7 +11,7 @@ use tracing::Level;
     about,
     rename_all_env = "screaming-snake",
     help_template = "\
-{before-help}sniffer {version}
+{before-help}hdv {version}
 {author-with-newline}{about-with-newline}
 {usage-heading}
   {usage}
