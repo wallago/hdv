@@ -67,10 +67,18 @@
 
           # Builds the sniffer with the same nightly as the dev shell
           # (it needs rustc 1.100).
-          naersk = pkgs.callPackage inputs.naersk {
+          naersk' = pkgs.callPackage inputs.naersk {
             cargo = rust;
             rustc = rust;
           };
+
+          # ── Build helper ──────────────────────────────────────────
+          buildSniffer =
+            { release }:
+            pkgs.callPackage ./nix/sniffer.nix {
+              inherit naersk' release;
+              src = ./.;
+            };
         in
         {
           devShells = {
@@ -176,124 +184,19 @@
           };
 
           # ── Packages (nix build .#sniffer / .#deals) ─────────────
-          packages = {
-            sniffer = naersk.buildPackage {
-              pname = "sniffer";
-              src = ./.;
-              nativeBuildInputs = [ pkgs.pkg-config ];
-              buildInputs = [ pkgs.libpcap ];
-              meta.mainProgram = "sniffer";
-            };
-
-            # The Tauri app. The first build fails on the fake hash and
-            # prints the real one to paste in.
-            deals = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
-              pname = "hdv-deals";
-              inherit (pkgs.lib.importJSON ./apps/web/package.json) version;
-              src = ./apps/web;
-
-              cargoRoot = "src-tauri";
-              buildAndTestSubdir = finalAttrs.cargoRoot;
-              cargoLock.lockFile = ./apps/web/src-tauri/Cargo.lock;
-
-              pnpmDeps = pkgs.fetchPnpmDeps {
-                inherit (finalAttrs) pname version src;
-                fetcherVersion = 5;
-                hash = pkgs.lib.fakeHash;
-              };
-
-              nativeBuildInputs = [
-                pkgs.cargo-tauri.hook
-                pkgs.nodejs_24
-                pkgs.pnpm
-                pkgs.pnpmConfigHook
-                pkgs.pkg-config
-                pkgs.wrapGAppsHook4
-              ];
-              buildInputs = [
-                pkgs.glib-networking # TLS for the Supabase calls
-                pkgs.openssl
-                pkgs.webkitgtk_4_1
-              ];
-
-              meta.mainProgram = "web-tauri";
-            });
+          packages = rec {
+            sniffer = buildSniffer { release = true; };
+            sniffer-debug = buildSniffer { release = false; };
+            deals = pkgs.callPackage ./nix/deals.nix { src = ./apps/web; };
+            default = sniffer;
           };
+
+          # ── Checks (nix flake check) ─────────────────────────────
+          checks.sniffer = inputs.self.packages.${system}.sniffer-debug;
         }
       )
     // {
-      # Installs the sniffer behind a wrapper holding CAP_NET_RAW, so it
-      # captures without sudo, and the deals app.
-      nixosModules.default =
-        {
-          config,
-          lib,
-          pkgs,
-          ...
-        }:
-        let
-          cfg = config.programs.hdv;
-          hdvPkgs = inputs.self.packages.${pkgs.stdenv.hostPlatform.system};
-        in
-        {
-          options.programs.hdv = {
-            sniffer = {
-              enable = lib.mkEnableOption "the HDV sniffer, allowed to capture without root";
-              package = lib.mkOption {
-                type = lib.types.package;
-                default = hdvPkgs.sniffer;
-                description = "The sniffer package.";
-              };
-            };
-            deals = {
-              enable = lib.mkEnableOption "the HDV deals desktop app";
-              package = lib.mkOption {
-                type = lib.types.package;
-                default = hdvPkgs.deals;
-                description = "The deals app package.";
-              };
-            };
-          };
-
-          config = lib.mkMerge [
-            (lib.mkIf cfg.sniffer.enable {
-              # /run/wrappers/bin/sniffer: runs as the caller, with the one
-              # capability libpcap needs to open an AF_PACKET socket.
-              security.wrappers.sniffer = {
-                source = lib.getExe cfg.sniffer.package;
-                owner = "root";
-                group = "root";
-                capabilities = "cap_net_raw+ep";
-              };
-            })
-            (lib.mkIf cfg.deals.enable {
-              environment.systemPackages = [ cfg.deals.package ];
-            })
-          ];
-        };
-
-      # Writes ~/.config/sniffer/config.toml.
-      homeModules.default =
-        {
-          config,
-          lib,
-          pkgs,
-          ...
-        }:
-        let
-          cfg = config.programs.hdv.sniffer;
-          toml = pkgs.formats.toml { };
-        in
-        {
-          options.programs.hdv.sniffer.settings = lib.mkOption {
-            inherit (toml) type;
-            default = { };
-            description = "sniffer's config.toml; see apps/sniffer/config.example.toml.";
-          };
-
-          config = lib.mkIf (cfg.settings != { }) {
-            xdg.configFile."sniffer/config.toml".source = toml.generate "sniffer-config.toml" cfg.settings;
-          };
-        };
+      nixosModules.default = import ./nix/nixos-module.nix inputs.self;
+      homeModules.default = import ./nix/hm-module.nix inputs.self;
     };
 }
