@@ -64,6 +64,21 @@
             gh
             cargo-edit
           ];
+
+          # Builds the sniffer with the same nightly as the dev shell
+          # (it needs rustc 1.100).
+          naersk' = pkgs.callPackage inputs.naersk {
+            cargo = rust;
+            rustc = rust;
+          };
+
+          # ── Build helper ──────────────────────────────────────────
+          buildSniffer =
+            { release }:
+            pkgs.callPackage ./nix/sniffer.nix {
+              inherit naersk' release;
+              src = ./.;
+            };
         in
         {
           devShells = {
@@ -167,6 +182,21 @@
                 '';
               };
           };
+
+          # ── Packages (nix build .#sniffer / .#deals) ─────────────
+          packages = rec {
+            sniffer = buildSniffer { release = true; };
+            sniffer-debug = buildSniffer { release = false; };
+            deals = pkgs.callPackage ./nix/deals.nix { src = ./apps/web; };
+            default = sniffer;
+          };
+
+          # ── Checks (nix flake check) ─────────────────────────────
+          checks.sniffer = inputs.self.packages.${system}.sniffer-debug;
         }
-      );
+      )
+    // {
+      nixosModules.default = import ./nix/nixos-module.nix inputs.self;
+      homeModules.default = import ./nix/hm-module.nix inputs.self;
+    };
 }
