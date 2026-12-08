@@ -144,7 +144,10 @@ fn pump<T: Activated + ?Sized>(
         match cap.next_packet() {
             Ok(raw) => {
                 let ts = raw.header.ts;
-                sniffer.now = ts.tv_sec * 1000 + ts.tv_usec / 1000;
+                // `tv_usec` is an `i32` on macOS and an `i64` on Linux.
+                #[allow(clippy::useless_conversion)]
+                let usec = i64::from(ts.tv_usec);
+                sniffer.now = ts.tv_sec * 1000 + usec / 1000;
                 sniffer.packet(linktype, raw.data);
             }
             Err(pcap::Error::TimeoutExpired) => std::thread::sleep(IDLE),
