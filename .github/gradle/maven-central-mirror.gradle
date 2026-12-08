@@ -1,0 +1,35 @@
+// Maven Central answers HTTP 429 to GitHub's shared runner IPs, which fails
+// the APK build. This resolves what Central hosts from Google's mirror of it
+// first, in every build of the tree, `buildSrc` and its `kotlin-dsl` plugin
+// included. The repositories the build declares stay behind it, for what the
+// mirror doesn't have (Google's Android Maven, the Plugin Portal's markers).
+def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def mirrorName = 'MavenCentralMirror'
+def mirrorFirst = { RepositoryHandler repos ->
+    if (repos.findByName(mirrorName) == null) {
+        def mirror = repos.maven {
+            name = mirrorName
+            url = mirrorUrl
+        }
+        repos.remove(mirror)
+        repos.addFirst(mirror)
+    }
+}
+
+settingsEvaluated { settings ->
+    def plugins = settings.pluginManagement.repositories
+    // Empty means Gradle's default, the Plugin Portal: keep it behind the mirror.
+    if (plugins.isEmpty()) {
+        plugins.gradlePluginPortal()
+    }
+    mirrorFirst(plugins)
+    def deps = settings.dependencyResolutionManagement.repositories
+    if (!deps.isEmpty()) {
+        mirrorFirst(deps)
+    }
+}
+
+allprojects {
+    buildscript.repositories.whenObjectAdded { mirrorFirst(buildscript.repositories) }
+    repositories.whenObjectAdded { mirrorFirst(repositories) }
+}

@@ -85,6 +85,8 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-keys: gradle-${{ runner.os }}-
+      - name: Resolve Maven Central through Google's mirror
+        run: install -D .github/gradle/maven-central-mirror.gradle ~/.gradle/init.d/maven-central-mirror.gradle
       # Needs the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD
       # repository secrets: `just web::android-keystore` prints how to set them.
       - name: Write the signing key
