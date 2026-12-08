@@ -6,7 +6,7 @@
   release ? true,
 }:
 naersk'.buildPackage {
-  pname = "sniffer";
+  name = "sniffer";
   inherit src release;
 
   nativeBuildInputs = [ pkgs.pkg-config ];
