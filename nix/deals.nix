@@ -1,5 +1,5 @@
-# The Tauri app. The first build fails on the fake hash and prints the real
-# one to paste in.
+# The Tauri app. When pnpm-lock.yaml changes, set `hash` to lib.fakeHash and
+# paste in the one the build prints.
 {
   lib,
   rustPlatform,
@@ -27,7 +27,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   pnpmDeps = fetchPnpmDeps {
     inherit (finalAttrs) pname version src;
     fetcherVersion = 5;
-    hash = lib.fakeHash;
+    hash = "sha256-HvViKL9Gc+uO7vSgT8DQMWUFuQl1W8LTyPILGkWzUuA=";
   };
 
   nativeBuildInputs = [
