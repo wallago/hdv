@@ -44,6 +44,11 @@
             cargo-audit
             nodejs_24
             pnpm
+            cargo-tauri
+            # What the desktop webview links against.
+            webkitgtk_4_1
+            libsoup_3
+            openssl
             editorconfig-checker
             typos
             lychee
