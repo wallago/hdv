@@ -29,6 +29,10 @@ jobs:
     steps:
       - name: Checkout the repository
         uses: actions/checkout@v7
+      # The sniffer links against libpcap; macOS ships it with the SDK.
+      - name: Install libpcap
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo dependencies
