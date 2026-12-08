@@ -35,7 +35,7 @@ pub(crate) struct SupabaseConfig {
     /// unset, the key comes from `$SUPABASE_SECRET_KEY`.
     pub(crate) key_file: Option<PathBuf>,
     /// Where to keep batches that couldn't be sent yet. Defaults to
-    /// `$XDG_DATA_HOME/sniffer/pending.jsonl`.
+    /// `$XDG_DATA_HOME/hdv/pending.jsonl`.
     pub(crate) pending_file: Option<PathBuf>,
     /// Seconds between two uploads. Defaults to 10.
     pub(crate) every: Option<u64>,

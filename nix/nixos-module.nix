@@ -17,8 +17,8 @@ in
       enable = lib.mkEnableOption "the HDV sniffer, allowed to capture without root";
       package = lib.mkOption {
         type = lib.types.package;
-        default = hdvPkgs.sniffer;
-        description = "The sniffer package.";
+        default = hdvPkgs.hdv;
+        description = "The sniffer package (the `hdv` command).";
       };
     };
     deals = {
@@ -33,9 +33,9 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf cfg.sniffer.enable {
-      # /run/wrappers/bin/sniffer: runs as the caller, with the one
+      # /run/wrappers/bin/hdv: runs as the caller, with the one
       # capability libpcap needs to open an AF_PACKET socket.
-      security.wrappers.sniffer = {
+      security.wrappers.hdv = {
         source = lib.getExe cfg.sniffer.package;
         owner = "root";
         group = "root";

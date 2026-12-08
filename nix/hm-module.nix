@@ -1,4 +1,4 @@
-# Writes ~/.config/sniffer/config.toml.
+# Writes ~/.config/hdv/config.toml.
 _self:
 {
   config,
@@ -14,10 +14,10 @@ in
   options.programs.hdv.sniffer.settings = lib.mkOption {
     inherit (toml) type;
     default = { };
-    description = "sniffer's config.toml; see apps/sniffer/config.example.toml.";
+    description = "hdv's config.toml; see apps/sniffer/config.example.toml.";
   };
 
   config = lib.mkIf (cfg.settings != { }) {
-    xdg.configFile."sniffer/config.toml".source = toml.generate "sniffer-config.toml" cfg.settings;
+    xdg.configFile."hdv/config.toml".source = toml.generate "hdv-config.toml" cfg.settings;
   };
 }

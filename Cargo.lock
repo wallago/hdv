@@ -379,6 +379,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "hdv"
+version = "0.1.1"
+dependencies = [
+ "better-panic",
+ "clap",
+ "dirs",
+ "etherparse",
+ "pcap",
+ "pretty_assertions",
+ "rstest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+]
+
+[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -939,29 +962,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "sniffer"
-version = "0.1.1"
-dependencies = [
- "better-panic",
- "clap",
- "dirs",
- "etherparse",
- "pcap",
- "pretty_assertions",
- "rstest",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "ureq",
-]
 
 [[package]]
 name = "socket2"

@@ -26,7 +26,7 @@ use prelude::*;
 
 use crate::{capture::Options, config::Config};
 
-/// Runs `sniffer`.
+/// Runs `hdv`.
 ///
 /// # Errors
 ///

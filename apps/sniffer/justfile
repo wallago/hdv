@@ -8,7 +8,7 @@ default:
 [group('dev')]
 sniff *ARGS:
     cargo build --quiet
-    sudo --preserve-env=SUPABASE_SECRET_KEY ../../target/debug/sniffer -v {{ ARGS }}
+    sudo --preserve-env=SUPABASE_SECRET_KEY ../../target/debug/hdv -v {{ ARGS }}
 
 # Decode a recorded capture. Usage: just sniffer::replay hdv.pcap [ARGS]
 [group('dev')]

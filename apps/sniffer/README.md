@@ -1,6 +1,6 @@
 # sniffer
 
-Watches the Dofus 3 game's network traffic while you play and prints the
+The `hdv` command. Watches the Dofus 3 game's network traffic while you play and prints the
 messages it can decode, including auction house (HDV) prices. With a
 `[supabase]` table in its config, it also stores those prices in Supabase,
 where the web app ranks the deals.
@@ -52,7 +52,7 @@ binary runs under `sudo`. From the repo root:
 
 ```sh
 nix develop                   # brings cargo and libpcap
-just sniffer::sniff           # builds, then runs `sudo sniffer -v`
+just sniffer::sniff           # builds, then runs `sudo hdv -v`
 ```
 
 Then launch Dofus, log in, open the HDV and browse. You should see lines
@@ -115,7 +115,7 @@ Add the project to your config (see `config.example.toml`):
 ```toml
 [supabase]
 url = "https://kphqqjsdrjmjnpkhjoih.supabase.co"
-key_file = "/run/secrets/sniffer-supabase-key"
+key_file = "/run/secrets/hdv-supabase-key"
 ```
 
 The key is the project's **secret** key (Supabase dashboard, Project
@@ -126,7 +126,7 @@ sops-nix or agenix secret named by `key_file`, or in `$SUPABASE_SECRET_KEY`
 Every 10 seconds the sniffer sends what it read: the lot prices of each item
 you open, and the average price table when it changes. If Supabase can't be
 reached (no network, or the free project is paused after a week idle), the
-batch waits in `~/.local/share/sniffer/pending.jsonl` (root's, under `sudo`)
+batch waits in `~/.local/share/hdv/pending.jsonl` (root's, under `sudo`)
 and goes out first on the next upload, even in a later run. Replaying a
 capture uploads too, with the time it was recorded.
 
@@ -152,6 +152,6 @@ A capture holds your whole session, login included: keep it to yourself.
 
 ## Settings
 
-`sniffer --help` lists the flags. The interface and port can also go in a
+`hdv --help` lists the flags. The interface and port can also go in a
 config file, see `config.example.toml`; under `sudo` it's read from root's
-`~/.config/sniffer/config.toml`, so passing `--config` is simpler.
+`~/.config/hdv/config.toml`, so passing `--config` is simpler.
