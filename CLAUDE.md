@@ -30,14 +30,10 @@ after the repo-wide checks.
 - `src/components/`: one component per file, its test next to it
   (`Counter.tsx`, `Counter.test.tsx`).
 - `public/`: files served as-is at the site root.
-- `public/manifest.webmanifest`, `public/icons/`: what the browser shows when
-  it offers to install the app. Paths in it are relative, so the site works
-  under any base path.
-- `sw.ts`: the service worker. `vite-sw.ts` builds it to `dist/sw.js` and
-  writes the list of built files into it; `tsconfig.sw.json` type-checks it
-  against the WebWorker lib. A new worker takes over once every tab of the
-  old build is closed.
-- `src/register-sw.ts`: registers the worker, in production builds only.
+- `src-tauri/`: the Tauri crate that wraps the built site in a native window.
+  `tauri.conf.json` points it at `dist/` and reads the version from
+  `package.json`; `capabilities/` lists what the page may call in Rust (only
+  Tauri's core). It is its own Cargo workspace, with its own `Cargo.lock`.
 - `.github/workflows/ci.yml`: one job per `just ci` recipe, each run in the flake's CI shell, plus the Nix flake check and the commit-format check.
 - `just/release.just`: `just release X` opens the release PR (version bump and `CHANGELOG.md`), `just release-publish X` tags main once it is merged.
 - `.github/workflows/cd.yml`: on a `v*` tag, builds the binaries and attaches them to the GitHub release.
@@ -79,8 +75,9 @@ recipe.
   class name or test id.
 - Dependencies are locked in `pnpm-lock.yaml`; add one with `pnpm add`, and say
   what it buys before pulling it in.
-- The service worker only runs from a production build: check offline
-  behaviour with `vite build` then `vite preview`, never the dev server.
+- The page doesn't import `@tauri-apps/api`: it stays a plain web app that also
+  runs in a browser. Add the package, and a capability, only for a native call.
+- The Tauri CLI is `cargo tauri`, from the flake, not an npm package.
 - `editorconfig-checker` holds every file to `.editorconfig`: indentation, final newline, no trailing spaces.
 - `typos` runs over the repo. Add a real term to `typos.toml` rather than rewording around it.
 - Every link in Markdown is checked. A placeholder URL fails the gate.
