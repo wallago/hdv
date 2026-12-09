@@ -14,7 +14,7 @@ export interface Deal {
   unit_price: number;
   /** The game's average price per unit. */
   average_price: number;
-  /** Kamas made reselling the lot at the average, after the 2% listing tax. */
+  /** Kamas made reselling the lot unit by unit at the average, after the 2% listing tax. */
   profit: number;
   /** `profit` over `lot_price`. */
   margin: number;
@@ -22,6 +22,8 @@ export interface Deal {
   average_days: number | null;
   /** How much the average moved over two weeks (standard deviation / mean). */
   average_spread: number | null;
+  /** Change between the latest 7-day average and the previous 7-day average. */
+  trend: number | null;
 }
 
 /** What the page needs from the database and the login. */

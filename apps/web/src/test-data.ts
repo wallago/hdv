@@ -14,6 +14,7 @@ export function deal(overrides: Partial<Deal> = {}): Deal {
     margin: 0.1976,
     average_days: 7,
     average_spread: 0.02,
+    trend: 0.08,
     ...overrides,
   };
 }

@@ -38,6 +38,20 @@ export function stability(deal: Deal): string {
   return deal.average_spread < STEADY ? "steady" : `moves ±${percent(deal.average_spread)}`;
 }
 
+/** Direction of the average over the latest week compared with the previous week. */
+export function trend(deal: Deal): string {
+  if (deal.trend === null) {
+    return "not enough history";
+  }
+  if (deal.trend > 0.03) {
+    return `rising ${percent(deal.trend)}`;
+  }
+  if (deal.trend < -0.03) {
+    return `falling ${percent(Math.abs(deal.trend))}`;
+  }
+  return "flat";
+}
+
 /** The best deals: lots priced under the average, most profit first. */
 export function Deals({
   load,
@@ -77,8 +91,8 @@ export function Deals({
         </button>
       </div>
       <p className="hint">
-        Profit is what reselling the lot unit by unit at the game's average would bring, after the
-        2% listing tax. Prefer steady items that sell often.
+        Estimated profit assumes resale at the game's average, less the 2% listing tax. Check the
+        trend and stability before buying: an average is not a guaranteed sale price.
       </p>
       {error !== null && <p role="alert">{error}</p>}
       {deals === null && error === null && <p>Loading…</p>}
@@ -97,7 +111,8 @@ export function Deals({
                 <th scope="col">Average</th>
                 <th scope="col">Profit</th>
                 <th scope="col">Margin</th>
-                <th scope="col">Average is</th>
+                <th scope="col">Trend (7d)</th>
+                <th scope="col">Stability</th>
                 <th scope="col">Seen</th>
               </tr>
             </thead>
@@ -113,6 +128,7 @@ export function Deals({
                   <td>{kamas(deal.average_price)}</td>
                   <td>{kamas(deal.profit)}</td>
                   <td>{percent(deal.margin)}</td>
+                  <td>{trend(deal)}</td>
                   <td>{stability(deal)}</td>
                   <td>{ago(deal.seen_at)}</td>
                 </tr>
