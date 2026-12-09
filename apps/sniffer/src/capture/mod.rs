@@ -398,7 +398,7 @@ impl Sniffer {
         }
         tracing::warn!(
             "Read {name} by its shape: the game seems to have renamed it. \
-             Set `{key} = \"{name}\"` under [capture] to match it by name."
+            Set `{key} = \"{name}\"` under [capture] to match it by name."
         );
     }
 
@@ -463,7 +463,7 @@ impl Sniffer {
         if prices == 0 {
             tracing::info!(
                 "No prices read: click an item in the HDV to open its price list. \
-                 If you did, rerun with `--find <a price you see>` to find where it went."
+                If you did, rerun with `--find <a price you see>` to find where it went."
             );
         }
         let mut types: Vec<_> = self.types.iter().collect();
