@@ -104,9 +104,11 @@ Opening the HDV also sends the **average price of every item** at once
 just sniffer::sniff --averages ~/averages.csv
 ```
 
-Ankama renames messages with game updates. If those lines stop showing,
-find the new name with `--find` and a price you see, then set it as
-`prices_message` or `averages_message` in the config (see `config.example.toml`).
+Ankama renames messages with game updates. The sniffer also reads any
+message shaped like the price list or the average table, whatever its name,
+and logs the new name to set as `prices_message` or `averages_message` in the
+config (see `config.example.toml`). If those lines still stop showing, the
+shape changed too: find the new message with `--find` and a price you see.
 
 ### Storing prices in Supabase
 

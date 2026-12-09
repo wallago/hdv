@@ -7,11 +7,12 @@ interface = "any"
 # TCP port of the Dofus game server.
 port = 5555
 # Type name of the message carrying HDV prices. Ankama renames messages with
-# game updates: if prices stop showing, find the new name with
-# `--find <a price you see in game>`.
+# game updates; a message shaped like the price list is read under any name,
+# and the log says which one to put here. If prices still stop showing, find
+# the new message with `--find <a price you see in game>`.
 prices_message = "jzs"
 # Type name of the message holding every item's average price, sent when the
-# HDV opens. Same caveat as above.
+# HDV opens. Same caveat as above (read by shape if it holds 100+ items).
 averages_message = "isr"
 
 [supabase]
