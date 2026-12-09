@@ -97,7 +97,15 @@ HDV (`kjo` at the time of writing, `jzs` before). Each one is printed as:
 INFO HDV item 16487 (type 38):  x1 999  x10 11 662  x100 167 659  x1000 1 999 999
 ```
 
-Opening the HDV also sends the **average price of every item** at once
+Opening an item also sends its **daily average price over the last 30
+days** (`ivo` at the time of writing). Each day is stored as that item's
+average, which is what the deals compare lots against:
+
+```text
+INFO HDV item 16211 history: 31 days, average 9898 on the last one
+```
+
+Opening the HDV used to send the **average price of every item** at once
 (`isr`). Save that table to a CSV file with:
 
 ```sh
