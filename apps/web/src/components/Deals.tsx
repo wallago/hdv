@@ -8,6 +8,9 @@ const MARGINS = [0.05, 0.1, 0.2, 0.3, 0.5];
 /** Below this, the average barely moved over two weeks. */
 const STEADY = 0.05;
 
+/** From this margin up, a deal stands out in the list. */
+const BIG_MARGIN = 0.3;
+
 /** Kamas the way the game writes them: `1 234 567`. */
 export function kamas(value: number): string {
   return Math.round(value)
@@ -38,6 +41,65 @@ export function stability(deal: Deal): string {
   return deal.average_spread < STEADY ? "steady" : `moves ±${percent(deal.average_spread)}`;
 }
 
+/** The colour class for `stability`: steady is good, moving is a warning. */
+function stabilityClass(label: string): string {
+  if (label === "steady") {
+    return "steady";
+  }
+  return label === "new" ? "new" : "moves";
+}
+
+/** The count, best profit and best margin of the deals shown. */
+function Summary({ deals }: { deals: Deal[] }) {
+  const best = Math.max(0, ...deals.map((deal) => deal.profit));
+  const margin = Math.max(0, ...deals.map((deal) => deal.margin));
+  return (
+    <div className="summary">
+      <div className="tiles">
+        <div className="tile">
+          <span>Deals</span>
+          <strong>{deals.length}</strong>
+        </div>
+        <div className="tile">
+          <span>Best profit</span>
+          <strong className="good">{kamas(best)}</strong>
+        </div>
+        <div className="tile">
+          <span>Best margin</span>
+          <strong>{percent(margin)}</strong>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One deal: the item and its profit, then the lot's numbers. */
+function DealRow({ deal, names }: { deal: Deal; names: NameLookup }) {
+  const steadiness = stability(deal);
+  return (
+    <li className="deal">
+      <div className="line">
+        <span className="name">
+          <ItemName itemId={deal.item_id} lookup={names} />
+        </span>
+        <strong className="profit">+{kamas(deal.profit)}</strong>
+      </div>
+      <div className="meta">
+        <span>
+          ×{deal.lot_size} for {kamas(deal.lot_price)}
+        </span>
+        <span>{kamas(deal.unit_price)} each</span>
+        <span>avg {kamas(deal.average_price)}</span>
+        <span className={deal.margin >= BIG_MARGIN ? "margin big" : "margin"}>
+          {percent(deal.margin)}
+        </span>
+        <span className={stabilityClass(steadiness)}>{steadiness}</span>
+        <span>{ago(deal.seen_at)}</span>
+      </div>
+    </li>
+  );
+}
+
 /** The best deals: lots priced under the average, most profit first. */
 export function Deals({
   load,
@@ -49,12 +111,15 @@ export function Deals({
   const [minMargin, setMinMargin] = useState(0.1);
   const [deals, setDeals] = useState<Deal[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(() => {
     setError(null);
+    setLoading(true);
     load(minMargin)
       .then(setDeals)
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Failed"));
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Failed"))
+      .finally(() => setLoading(false));
   }, [load, minMargin]);
 
   useEffect(refresh, [refresh]);
@@ -62,65 +127,53 @@ export function Deals({
   return (
     <section>
       <div className="toolbar">
-        <label>
-          Margin at least{" "}
-          <select value={minMargin} onChange={(event) => setMinMargin(Number(event.target.value))}>
-            {MARGINS.map((margin) => (
-              <option key={margin} value={margin}>
-                {percent(margin)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" onClick={refresh}>
-          Refresh
+        <fieldset className="chips">
+          <legend>Margin at least</legend>
+          {MARGINS.map((margin) => (
+            <button
+              type="button"
+              key={margin}
+              className={margin === minMargin ? "chip on" : "chip"}
+              aria-pressed={margin === minMargin}
+              onClick={() => setMinMargin(margin)}
+            >
+              {percent(margin)}
+            </button>
+          ))}
+        </fieldset>
+        <button
+          type="button"
+          className={loading ? "icon spin" : "icon"}
+          aria-label="Refresh"
+          onClick={refresh}
+        >
+          ⟳
         </button>
       </div>
+      {error !== null && (
+        <p className="status error" role="alert">
+          {error}
+        </p>
+      )}
+      {deals === null && error === null && <p className="empty">Loading…</p>}
+      {deals?.length === 0 && (
+        <p className="empty">No deal yet. Run the sniffer and browse the HDV to bring prices in.</p>
+      )}
+      {deals !== null && deals.length > 0 && (
+        <>
+          <Summary deals={deals} />
+          <h2>Under the average</h2>
+          <ul aria-label="Deals">
+            {deals.map((deal) => (
+              <DealRow key={`${deal.item_id}-${deal.lot_size}`} deal={deal} names={names} />
+            ))}
+          </ul>
+        </>
+      )}
       <p className="hint">
         Profit is what reselling the lot unit by unit at the game's average would bring, after the
         2% listing tax. Prefer steady items that sell often.
       </p>
-      {error !== null && <p role="alert">{error}</p>}
-      {deals === null && error === null && <p>Loading…</p>}
-      {deals?.length === 0 && (
-        <p>No deal yet. Run the sniffer and browse the HDV to bring prices in.</p>
-      )}
-      {deals !== null && deals.length > 0 && (
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Item</th>
-                <th scope="col">Lot</th>
-                <th scope="col">Price</th>
-                <th scope="col">Per unit</th>
-                <th scope="col">Average</th>
-                <th scope="col">Profit</th>
-                <th scope="col">Margin</th>
-                <th scope="col">Average is</th>
-                <th scope="col">Seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {deals.map((deal) => (
-                <tr key={`${deal.item_id}-${deal.lot_size}`}>
-                  <td>
-                    <ItemName itemId={deal.item_id} lookup={names} />
-                  </td>
-                  <td>×{deal.lot_size}</td>
-                  <td>{kamas(deal.lot_price)}</td>
-                  <td>{kamas(deal.unit_price)}</td>
-                  <td>{kamas(deal.average_price)}</td>
-                  <td>{kamas(deal.profit)}</td>
-                  <td>{percent(deal.margin)}</td>
-                  <td>{stability(deal)}</td>
-                  <td>{ago(deal.seen_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
     </section>
   );
 }

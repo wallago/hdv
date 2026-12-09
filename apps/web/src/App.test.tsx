@@ -9,7 +9,7 @@ test("asks to sign in first", async () => {
   render(<App backend={fakeBackend([deal()])} names={names} />);
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("HDV deals");
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Deals" })).toBeNull();
 });
 
 test("shows the deals once signed in, and hides them on sign out", async () => {
@@ -21,5 +21,5 @@ test("shows the deals once signed in, and hides them on sign out", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Deals" })).toBeNull();
 });

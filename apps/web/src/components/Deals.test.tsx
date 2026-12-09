@@ -8,29 +8,30 @@ const names = async () => null;
 test("lists each deal with its numbers", async () => {
   const backend = fakeBackend([deal()]);
   render(<Deals load={backend.deals} names={names} />);
-  const rows = await screen.findAllByRole("row");
-  const cells = within(rows[1] ?? document.body)
-    .getAllByRole("cell")
-    .map((cell) => cell.textContent);
-  expect(cells).toEqual([
+  const [row] = await screen.findAllByRole("listitem");
+  const item = within(row ?? document.body);
+  for (const text of [
     "Item 16487",
-    "×100",
-    "100 000",
-    "1 000",
-    "1 222",
-    "19 756",
+    "+19 756",
+    "×100 for 100 000",
+    "1 000 each",
+    "avg 1 222",
     "20%",
     "steady",
     "5 min ago",
-  ]);
+  ]) {
+    expect(item.getByText(text)).toBeTruthy();
+  }
 });
 
 test("filters on the margin picked", async () => {
   const backend = fakeBackend([deal(), deal({ item_id: 1, margin: 0.4 })]);
   render(<Deals load={backend.deals} names={names} />);
-  expect(await screen.findAllByRole("row")).toHaveLength(3);
-  fireEvent.change(screen.getByLabelText("Margin at least"), { target: { value: "0.3" } });
-  await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(2));
+  expect(await screen.findAllByRole("listitem")).toHaveLength(2);
+  const margins = within(screen.getByRole("group", { name: "Margin at least" }));
+  fireEvent.click(margins.getByRole("button", { name: "30%" }));
+  await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+  expect(margins.getByRole("button", { name: "30%", pressed: true })).toBeTruthy();
   expect(backend.calls).toEqual([0.1, 0.3]);
 });
 
