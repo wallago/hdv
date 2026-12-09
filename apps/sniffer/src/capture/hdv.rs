@@ -148,7 +148,8 @@ pub(crate) fn prices(fields: &[Field], _type_name: &str) -> Vec<Found<ItemPrices
 /// The body names the item shown, and its type, as plain integers next to
 /// one sub-message per item. An entry is a sub-message with exactly one list
 /// of one to four prices, and holding the item id the body names: that
-/// match is what keeps other `{ id, [numbers] }` lists out. When the type
+/// match, each item showing once, and bigger lots never costing less, keep
+/// other `{ id, [numbers] }` lists out. When the type
 /// matches too, the larger number is the item id (types are a few hundred
 /// at most).
 fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
@@ -156,6 +157,23 @@ fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
     if named.is_empty() {
         return Vec::new();
     }
+    let entries = read_entries(body, &named);
+    // A real list shows each item once, and a bigger lot never costs less in
+    // total: anything else is another message that happens to look alike.
+    let mut items: Vec<u64> = entries.iter().map(|entry| entry.item).collect();
+    items.sort_unstable();
+    items.dedup();
+    let plausible = items.len() == entries.len()
+        && entries.iter().all(|entry| {
+            let on_sale: Vec<u64> = entry.prices.iter().copied().filter(|p| *p > 0).collect();
+            on_sale.windows(2).all(|pair| pair[0] <= pair[1])
+        });
+    if plausible { entries } else { Vec::new() }
+}
+
+/// The entries of `body` that look like an item's prices, the item being
+/// one of the `named` integers.
+fn read_entries(body: &[Field], named: &[u64]) -> Vec<ItemPrices> {
     body.iter()
         .filter_map(|field| match &field.value {
             Value::Message(entry, _) => Some(entry.as_slice()),
@@ -370,6 +388,43 @@ mod tests {
                 }]
             }]
         );
+    }
+
+    /// One entry of `jrj`, which isn't a price list but looked like one.
+    fn jrj_entry(prices: &[u64]) -> Vec<u8> {
+        let packed: Vec<u8> = prices.iter().copied().flat_map(varint_bytes).collect();
+        [int_field(1, 1), bytes_field(2, &packed)].concat()
+    }
+
+    #[test]
+    fn ignores_lists_repeating_an_item() {
+        let body = [
+            int_field(1, 1),
+            bytes_field(2, &jrj_entry(&[24, 355, 3200, 8759])),
+            bytes_field(2, &jrj_entry(&[24, 157, 3200, 8755])),
+        ]
+        .concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/jrj"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        assert_eq!(prices(&decode(&any).unwrap(), "kjo"), Vec::new());
+    }
+
+    #[test]
+    fn ignores_lots_cheaper_than_smaller_ones() {
+        let body = [
+            int_field(1, 1),
+            bytes_field(2, &jrj_entry(&[24, 355, 32, 8759])),
+        ]
+        .concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/jrj"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        assert_eq!(prices(&decode(&any).unwrap(), "kjo"), Vec::new());
     }
 
     #[test]
