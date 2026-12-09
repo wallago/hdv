@@ -343,7 +343,7 @@ impl Sniffer {
         for name in &names {
             let count = self.types.entry((*name).to_owned()).or_default();
             if *count == 0 {
-                tracing::info!("New message type: {name}");
+                tracing::debug!("New message type: {name}");
             }
             *count += 1;
         }
@@ -352,14 +352,14 @@ impl Sniffer {
         } else {
             names.join(" > ")
         };
-        tracing::info!("{} {len:>6} B  {label}", direction.arrow());
-        tracing::debug!("\n{}", Tree(fields));
+        tracing::debug!("{} {len:>6} B  {label}", direction.arrow());
+        tracing::trace!("\n{}", Tree(fields));
 
         for found in hdv::prices(fields, &self.prices_message) {
             self.renamed(&found.name, Watched::Prices);
             for item in found.items {
                 self.stats.prices += 1;
-                tracing::warn!("HDV {item}");
+                tracing::info!("HDV {item}");
                 self.record(Record::Lot(Lot {
                     at: self.now,
                     item: item.item,
@@ -469,7 +469,7 @@ impl Sniffer {
         let mut types: Vec<_> = self.types.iter().collect();
         types.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         for (name, count) in types {
-            tracing::info!("{count:>6} × {name}");
+            tracing::debug!("{count:>6} × {name}");
         }
     }
 }
