@@ -177,6 +177,15 @@ impl Direction {
     }
 }
 
+/// A message the sniffer reads, for reporting renames.
+#[derive(Clone, Copy, Debug)]
+enum Watched {
+    /// The HDV price list of an item.
+    Prices,
+    /// The average price table.
+    Averages,
+}
+
 /// Counters for the end-of-run summary.
 #[derive(Debug, Default)]
 struct Stats {
@@ -216,6 +225,8 @@ struct Sniffer {
     /// Capture time of the packet being handled, in milliseconds since the
     /// Unix epoch.
     now: i64,
+    /// Renamed messages already reported, as `(config key, name)`.
+    renames: std::collections::HashSet<(&'static str, String)>,
     /// The last average table sent, not to send the same one twice.
     last_averages: Vec<(u64, u64)>,
     /// Running counters.
@@ -234,6 +245,7 @@ impl Sniffer {
             records: None,
             now: 0,
             last_averages: Vec::new(),
+            renames: std::collections::HashSet::new(),
             streams: HashMap::new(),
             types: BTreeMap::new(),
             stats: Stats::default(),
@@ -343,19 +355,22 @@ impl Sniffer {
         tracing::info!("{} {len:>6} B  {label}", direction.arrow());
         tracing::debug!("\n{}", Tree(fields));
 
-        for item in hdv::prices(fields, &self.prices_message) {
-            self.stats.prices += 1;
-            tracing::warn!("HDV {item}");
-            self.record(Record::Lot(Lot {
-                at: self.now,
-                item: item.item,
-                kind: item.kind,
-                prices: item.prices,
-            }));
+        for found in hdv::prices(fields, &self.prices_message) {
+            self.renamed(&found.name, Watched::Prices);
+            for item in found.items {
+                self.stats.prices += 1;
+                tracing::warn!("HDV {item}");
+                self.record(Record::Lot(Lot {
+                    at: self.now,
+                    item: item.item,
+                    kind: item.kind,
+                    prices: item.prices,
+                }));
+            }
         }
-        let averages = hdv::averages(fields, &self.averages_message);
-        if !averages.is_empty() {
-            self.averages(&averages);
+        for found in hdv::averages(fields, &self.averages_message) {
+            self.renamed(&found.name, Watched::Averages);
+            self.averages(&found.items);
         }
 
         for needle in &self.find {
@@ -369,6 +384,22 @@ impl Sniffer {
                 );
             }
         }
+    }
+
+    /// Says, once per name, when a watched message came in under another
+    /// type name than the configured one (the game renamed it).
+    fn renamed(&mut self, name: &str, watched: Watched) {
+        let (configured, key) = match watched {
+            Watched::Prices => (&self.prices_message, "prices_message"),
+            Watched::Averages => (&self.averages_message, "averages_message"),
+        };
+        if name == configured || !self.renames.insert((key, name.to_owned())) {
+            return;
+        }
+        tracing::warn!(
+            "Read {name} by its shape: the game seems to have renamed it. \
+            Set `{key} = \"{name}\"` under [capture] to match it by name."
+        );
     }
 
     /// Hands `record` to the uploader, if there is one.
@@ -429,6 +460,12 @@ impl Sniffer {
             "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
         );
         tracing::info!("{prices} HDV item prices read, {averages} average prices");
+        if prices == 0 {
+            tracing::info!(
+                "No prices read: click an item in the HDV to open its price list. \
+                If you did, rerun with `--find <a price you see>` to find where it went."
+            );
+        }
         let mut types: Vec<_> = self.types.iter().collect();
         types.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         for (name, count) in types {

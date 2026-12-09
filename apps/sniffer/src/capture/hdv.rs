@@ -15,8 +15,10 @@
 //! }
 //! ```
 //!
-//! Ankama renames messages with game updates, so the type name comes from the
-//! config, and `--find` is how to find the new one.
+//! Ankama renames messages with game updates. The type name in the config is
+//! read first, but any message with the same shape is read too, and the
+//! sniffer says which name it came in; `--find` is the way to dig further if
+//! the shape changes as well.
 
 use super::{
     TYPE_PREFIX,
@@ -58,48 +60,112 @@ impl std::fmt::Display for ItemPrices {
     }
 }
 
-/// Reads every average price table of type `type_name` inside `fields`, as
-/// `(item id, average price)` pairs.
+/// Fewest entries a message needs to pass for the average price table when
+/// it's recognised by shape only. The real table lists thousands of items.
+const MIN_AVERAGES: usize = 100;
+
+/// What one message held, and which type it came in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Found<T> {
+    /// Short type name of the message (`jzs`), without the prefix.
+    pub(crate) name: String,
+    /// What was read from it.
+    pub(crate) items: Vec<T>,
+}
+
+/// Reads every average price table inside `fields`, as `(item id, average
+/// price)` pairs.
 ///
 /// The table is `{ 1: "type.ankama.com/isr", 2 { 3 { 1: item, 2: price } … } }`
-/// and holds every item that has an average price.
-pub(crate) fn averages(fields: &[Field], type_name: &str) -> Vec<(u64, u64)> {
-    let full = format!("{TYPE_PREFIX}{type_name}");
+/// and holds every item that has an average price. A message of type
+/// `type_name` is read as one; so is any other whose body has that shape
+/// with at least [`MIN_AVERAGES`] entries, since Ankama renames messages
+/// with game updates.
+pub(crate) fn averages(fields: &[Field], type_name: &str) -> Vec<Found<(u64, u64)>> {
+    typed(fields)
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let entries: Vec<_> = body.iter().filter(|field| field.number == 3).collect();
+            let items: Vec<(u64, u64)> = entries
+                .iter()
+                .filter_map(|field| match &field.value {
+                    Value::Message(entry, _) => Some((varint(entry, 1)?, varint(entry, 2)?)),
+                    _ => None,
+                })
+                .collect();
+            let by_shape = items.len() >= MIN_AVERAGES && items.len() == entries.len();
+            (!items.is_empty() && (name == type_name || by_shape)).then(|| Found {
+                name: name.to_owned(),
+                items,
+            })
+        })
+        .collect()
+}
+
+/// Every typed message inside `fields`, at any depth, as its short type
+/// name and its body (field 2).
+fn typed(fields: &[Field]) -> Vec<(&str, &[Field])> {
     let mut found = Vec::new();
-    for body in bodies(fields, &full) {
-        found.extend(
-            messages(body, 3).filter_map(|entry| Some((varint(entry, 1)?, varint(entry, 2)?))),
-        );
+    let name = fields.iter().find_map(|field| match &field.value {
+        Value::Text(text) if field.number == 1 => text.strip_prefix(TYPE_PREFIX),
+        _ => None,
+    });
+    if let Some(name) = name {
+        found.extend(messages(fields, 2).map(|body| (name, body)));
+    }
+    for field in fields {
+        if let Value::Message(inner, _) = &field.value {
+            found.extend(typed(inner));
+        }
     }
     found
 }
 
-/// The bodies (field 2) of every message of type `full`, at any depth.
-fn bodies<'a>(fields: &'a [Field], full: &str) -> Vec<&'a [Field]> {
-    let is_ours = fields.iter().any(|field| {
-        field.number == 1 && matches!(&field.value, Value::Text(text) if text == full)
-    });
-    if is_ours {
-        return messages(fields, 2).collect();
-    }
-    fields
-        .iter()
-        .filter_map(|field| match &field.value {
-            Value::Message(inner, _) => Some(bodies(inner, full)),
-            _ => None,
+/// Finds every price message inside `fields`, at any depth, and reads the
+/// items it lists.
+///
+/// A message of type `type_name` is read; so is any other that has the
+/// price message's shape (see [`looks_like_prices`]), since Ankama renames
+/// messages with game updates.
+pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<Found<ItemPrices>> {
+    typed(fields)
+        .into_iter()
+        .filter(|(name, body)| *name == type_name || looks_like_prices(body))
+        .filter_map(|(name, body)| {
+            let items: Vec<_> = messages(body, 1).filter_map(item).collect();
+            (!items.is_empty()).then(|| Found {
+                name: name.to_owned(),
+                items,
+            })
         })
-        .flatten()
         .collect()
 }
 
-/// Finds every price message of type `type_name` inside `fields`, at any
-/// depth, and reads the items it lists.
-pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<ItemPrices> {
-    let full = format!("{TYPE_PREFIX}{type_name}");
-    bodies(fields, &full)
-        .into_iter()
-        .flat_map(|body| messages(body, 1).filter_map(item))
-        .collect()
+/// Whether `body` is shaped like the price message: every field 1 is an
+/// item entry with one to four prices, and field 3 names one of those items.
+///
+/// The field 3 check keeps out other lists of `{ id, [numbers] }` that
+/// happen to look alike.
+fn looks_like_prices(body: &[Field]) -> bool {
+    let Some(shown) = varint(body, 3) else {
+        return false;
+    };
+    let mut entries = 0;
+    let mut names_shown = false;
+    for field in body.iter().filter(|field| field.number == 1) {
+        let Value::Message(entry, _) = &field.value else {
+            return false;
+        };
+        let Some(read) = item(entry) else {
+            return false;
+        };
+        if read.prices.is_empty() || read.prices.len() > LOTS.len() {
+            return false;
+        }
+        entries += 1;
+        names_shown |= read.item == shown;
+    }
+    entries > 0 && names_shown
 }
 
 /// Reads one item entry: `{ 1: item, 2: [prices], 4: type }`.
@@ -219,10 +285,13 @@ mod tests {
         let fields = decode(&captured()).unwrap();
         assert_eq!(
             prices(&fields, "jzs"),
-            vec![ItemPrices {
-                item: 16487,
-                kind: Some(38),
-                prices: vec![999, 11662, 167_659, 1_999_999]
+            vec![Found {
+                name: "jzs".to_owned(),
+                items: vec![ItemPrices {
+                    item: 16487,
+                    kind: Some(38),
+                    prices: vec![999, 11662, 167_659, 1_999_999]
+                }]
             }]
         );
     }
@@ -238,14 +307,54 @@ mod tests {
         ]
         .concat();
         let fields = decode(&bytes_field(3, &bytes_field(1, &any))).unwrap();
-        assert_eq!(averages(&fields, "isr"), vec![(16487, 1222), (303, 307)]);
+        assert_eq!(
+            averages(&fields, "isr"),
+            vec![Found {
+                name: "isr".to_owned(),
+                items: vec![(16487, 1222), (303, 307)]
+            }]
+        );
+        // Two entries are too few to be trusted by shape alone.
         assert_eq!(averages(&fields, "jzs"), Vec::new());
     }
 
     #[test]
-    fn ignores_other_types() {
+    fn reads_renamed_prices_by_shape() {
         let fields = decode(&captured()).unwrap();
-        assert_eq!(prices(&fields, "abc"), Vec::new());
+        let found = prices(&fields, "khv");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "jzs");
+        assert_eq!(found[0].items[0].item, 16487);
+    }
+
+    #[test]
+    fn ignores_lookalikes_that_name_no_listed_item() {
+        let entry = [int_field(1, 5), bytes_field(2, &[1, 2])].concat();
+        let body = [bytes_field(1, &entry), int_field(3, 6)].concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/abc"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        let fields = decode(&any).unwrap();
+        assert_eq!(prices(&fields, "jzs"), Vec::new());
+    }
+
+    #[test]
+    fn reads_a_renamed_average_table_by_shape() {
+        let body: Vec<u8> = (0..MIN_AVERAGES as u64)
+            .flat_map(|item| bytes_field(3, &[int_field(1, item + 1), int_field(2, 10)].concat()))
+            .collect();
+        let any = [
+            bytes_field(1, b"type.ankama.com/xyz"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        let fields = decode(&any).unwrap();
+        let found = averages(&fields, "isr");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "xyz");
+        assert_eq!(found[0].items.len(), MIN_AVERAGES);
     }
 
     #[test]
