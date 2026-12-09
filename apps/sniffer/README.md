@@ -91,7 +91,7 @@ explore what else a message holds (item ids, quantities…).
 ### Prices
 
 The prices are in the message the server sends when you open an item in the
-HDV (`jzs` at the time of writing). Each one is printed as:
+HDV (`kjo` at the time of writing, `jzs` before). Each one is printed as:
 
 ```text
 INFO HDV item 16487 (type 38):  x1 999  x10 11 662  x100 167 659  x1000 1 999 999
