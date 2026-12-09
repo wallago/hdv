@@ -55,12 +55,12 @@ nix develop                   # brings cargo and libpcap
 just sniffer::sniff           # builds, then runs `sudo hdv -v`
 ```
 
-Then launch Dofus, log in, open the HDV and browse. You should see lines
-like:
+Then launch Dofus, log in, open the HDV and browse. With `-v` only prices
+and uploads show; add a `v` (`-vv`) to see every message go by:
 
 ```text
-INFO New message type: bqf
-INFO server → client    812 B  bqf > ixc
+DEBUG New message type: bqf
+DEBUG server → client    812 B  bqf > ixc
 ```
 
 Stop with Ctrl-C; it prints a summary of every message type it saw, most
@@ -85,7 +85,7 @@ frequent first.
    Use `--find` more than once to look for an item's three prices (×1, ×10,
    ×100) together: the message that holds all of them is the one we want.
 
-`-vv` prints the tree of *every* message, which is a lot, but is the way to
+`-vvv` prints the tree of *every* message, which is a lot, but is the way to
 explore what else a message holds (item ids, quantities…).
 
 ### Prices
@@ -94,7 +94,7 @@ The prices are in the message the server sends when you open an item in the
 HDV (`jzs` at the time of writing). Each one is printed as:
 
 ```text
-WARN HDV item 16487 (type 38):  x1 999  x10 11 662  x100 167 659  x1000 1 999 999
+INFO HDV item 16487 (type 38):  x1 999  x10 11 662  x100 167 659  x1000 1 999 999
 ```
 
 Opening the HDV also sends the **average price of every item** at once
@@ -138,7 +138,7 @@ Record once, replay as often as you like without the game running:
 
 ```sh
 sudo nix run nixpkgs#tcpdump -- -i any -w hdv.pcap tcp port 5555
-just sniffer::replay hdv.pcap -vv
+just sniffer::replay hdv.pcap -vvv
 ```
 
 A capture holds your whole session, login included: keep it to yourself.
