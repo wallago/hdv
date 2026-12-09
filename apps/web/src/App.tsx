@@ -3,12 +3,12 @@ import { supabaseBackend } from "./backend";
 import { Deals } from "./components/Deals";
 import { SignIn } from "./components/SignIn";
 import type { Backend, NameLookup } from "./deals";
-import { dofusdudeNames } from "./item-names";
+import { itemNames } from "./item-names";
 
 /** The page: the sign-in form, then the deals once signed in. */
 export function App({ backend, names }: { backend?: Backend; names?: NameLookup }) {
   const api = useMemo(() => backend ?? supabaseBackend(), [backend]);
-  const lookup = useMemo(() => names ?? dofusdudeNames(), [names]);
+  const lookup = useMemo(() => names ?? itemNames(), [names]);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
 
   useEffect(() => {
