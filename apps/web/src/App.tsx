@@ -19,17 +19,21 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
   const load = useMemo(() => api.deals.bind(api), [api]);
 
   return (
-    <main>
+    <>
       <header>
-        <h1>HDV deals</h1>
+        <h1 className="title">HDV deals</h1>
         {signedIn && (
-          <button type="button" onClick={() => api.signOut()}>
-            Sign out
-          </button>
+          <nav>
+            <button type="button" onClick={() => api.signOut()}>
+              Sign out
+            </button>
+          </nav>
         )}
       </header>
-      {signedIn === false && <SignIn onSignIn={api.signIn.bind(api)} />}
-      {signedIn && <Deals load={load} names={lookup} />}
-    </main>
+      <main>
+        {signedIn === false && <SignIn onSignIn={api.signIn.bind(api)} />}
+        {signedIn && <Deals load={load} names={lookup} />}
+      </main>
+    </>
   );
 }
