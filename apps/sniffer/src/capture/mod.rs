@@ -201,6 +201,8 @@ struct Stats {
     prices: u64,
     /// Items in the last average price table seen.
     averages: usize,
+    /// Days of item price history read.
+    history: usize,
 }
 
 /// The decoding state for every connection seen so far.
@@ -368,6 +370,24 @@ impl Sniffer {
                 }));
             }
         }
+        for found in hdv::history(fields) {
+            let (Some(first), Some(last)) = (found.items.first(), found.items.last()) else {
+                continue;
+            };
+            self.stats.history += found.items.len();
+            tracing::info!(
+                "HDV item {} history: {} days, average {} on the last one",
+                first.item,
+                found.items.len(),
+                last.price
+            );
+            for day in &found.items {
+                self.record(Record::Averages(Averages {
+                    at: day.day,
+                    items: vec![(day.item, day.price)],
+                }));
+            }
+        }
         for found in hdv::averages(fields, &self.averages_message) {
             self.renamed(&found.name, Watched::Averages);
             self.averages(&found.items);
@@ -455,11 +475,14 @@ impl Sniffer {
             resyncs,
             prices,
             averages,
+            history,
         } = self.stats;
         tracing::info!(
             "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
         );
-        tracing::info!("{prices} HDV item prices read, {averages} average prices");
+        tracing::info!(
+            "{prices} HDV item prices read, {history} days of price history, {averages} average prices"
+        );
         if prices == 0 {
             tracing::info!(
                 "No prices read: click an item in the HDV to open its price list. \

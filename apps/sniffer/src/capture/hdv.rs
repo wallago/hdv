@@ -202,6 +202,100 @@ fn read_entries(body: &[Field], named: &[u64]) -> Vec<ItemPrices> {
         .collect()
 }
 
+/// One day of an item's price history: its average price that day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DayAverage {
+    /// The item's id.
+    pub(crate) item: u64,
+    /// Noon UTC of that day, in milliseconds since the Unix epoch.
+    pub(crate) day: i64,
+    /// Average price per unit that day.
+    pub(crate) price: u64,
+}
+
+/// Fewest days a list needs to pass for a price history.
+const MIN_DAYS: usize = 2;
+
+/// Reads every item price history inside `fields`.
+///
+/// Opening an item also sends its history (`ivo` in December 2026): one
+/// sub-message per day, and others per hour, each
+/// `{ 1: sold, 2: average price, 3: item, 4: "2026-11-09T23:29:22Z" }`.
+/// The daily list is the longest one whose dates fall on distinct days, all
+/// for the same item. In each entry the item is the integer every entry
+/// shares, and the price is the last other integer.
+pub(crate) fn history(fields: &[Field]) -> Vec<Found<DayAverage>> {
+    typed(fields)
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let mut numbers: Vec<u32> = body.iter().map(|field| field.number).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            let items = numbers
+                .into_iter()
+                .filter_map(|number| daily(&messages(body, number).collect::<Vec<_>>()))
+                .max_by_key(Vec::len)?;
+            Some(Found {
+                name: name.to_owned(),
+                items,
+            })
+        })
+        .collect()
+}
+
+/// Reads `entries` as one item's daily history, if they are one.
+fn daily(entries: &[&[Field]]) -> Option<Vec<DayAverage>> {
+    if entries.len() < MIN_DAYS {
+        return None;
+    }
+    let first: Vec<u64> = varints(entries.first()?).collect();
+    let item = first
+        .iter()
+        .copied()
+        .find(|n| entries.iter().all(|entry| varints(entry).any(|m| m == *n)))?;
+    let mut days = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let numbers: Vec<u64> = varints(entry).collect();
+        if numbers.len() != 3 {
+            return None;
+        }
+        let price = numbers.iter().copied().rfind(|n| *n != item)?;
+        let day = entry.iter().find_map(|field| match &field.value {
+            Value::Text(text) => utc_noon(text),
+            _ => None,
+        })?;
+        days.push(DayAverage { item, day, price });
+    }
+    let mut distinct: Vec<i64> = days.iter().map(|day| day.day).collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    (distinct.len() == days.len()).then_some(days)
+}
+
+/// Noon UTC of the date that `text` (`2026-11-09T23:29:22.68Z`) starts
+/// with, in milliseconds since the Unix epoch.
+fn utc_noon(text: &str) -> Option<i64> {
+    let date = text.get(..10)?;
+    if text.as_bytes().get(10) != Some(&b'T') {
+        return None;
+    }
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days since 1970-01-01, from Howard Hinnant's `days_from_civil`.
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400_000 + 43_200_000)
+}
+
 /// Every plain integer directly in `fields`.
 fn varints(fields: &[Field]) -> impl Iterator<Item = u64> + '_ {
     fields.iter().filter_map(|field| match field.value {
@@ -447,6 +541,74 @@ mod tests {
         .concat();
         let fields = decode(&any).unwrap();
         assert_eq!(prices(&fields, "kjo"), Vec::new());
+    }
+
+    /// An `ivo` price history: today so far, two days, two hours.
+    fn captured_ivo() -> Vec<u8> {
+        let entry = |field, sold, price, date: &[u8]| {
+            bytes_field(
+                field,
+                &[
+                    int_field(1, sold),
+                    int_field(2, price),
+                    int_field(3, 16211),
+                    bytes_field(4, date),
+                ]
+                .concat(),
+            )
+        };
+        let body = [
+            entry(1, 384, 9503, b"2026-12-09T10:06:02.997824360Z"),
+            entry(2, 917, 7299, b"2026-11-09T23:29:22.687989Z"),
+            entry(2, 194, 9898, b"2026-12-08T22:47:30.525532571Z"),
+            entry(3, 7, 9983, b"2026-12-08T15:41:51.694254960Z"),
+            entry(3, 40, 9993, b"2026-12-08T16:37:47.494780831Z"),
+        ]
+        .concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/ivo"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        bytes_field(3, &bytes_field(1, &any))
+    }
+
+    #[test]
+    fn reads_the_daily_price_history() {
+        let fields = decode(&captured_ivo()).unwrap();
+        assert_eq!(
+            history(&fields),
+            vec![Found {
+                name: "ivo".to_owned(),
+                items: vec![
+                    DayAverage {
+                        item: 16211,
+                        day: utc_noon("2026-11-09T00:00:00Z").unwrap(),
+                        price: 7299
+                    },
+                    DayAverage {
+                        item: 16211,
+                        day: utc_noon("2026-12-08T00:00:00Z").unwrap(),
+                        price: 9898
+                    },
+                ]
+            }]
+        );
+    }
+
+    #[test]
+    fn finds_no_history_in_prices() {
+        assert_eq!(history(&decode(&captured_kjo()).unwrap()), Vec::new());
+        assert_eq!(history(&decode(&captured()).unwrap()), Vec::new());
+    }
+
+    #[test]
+    fn dates_are_noon_utc() {
+        assert_eq!(utc_noon("1970-01-01T00:00:00Z"), Some(43_200_000));
+        // 2026-12-09T12:00:00Z
+        assert_eq!(utc_noon("2026-12-09T10:06:02.99Z"), Some(1_796_817_600_000));
+        assert_eq!(utc_noon("2026-02-29"), None);
+        assert_eq!(utc_noon("not a date at all"), None);
     }
 
     #[test]
