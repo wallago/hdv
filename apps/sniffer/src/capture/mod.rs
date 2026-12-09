@@ -68,7 +68,7 @@ impl Default for CaptureConfig {
         Self {
             interface: "any".to_owned(),
             port: 5555,
-            prices_message: "jzs".to_owned(),
+            prices_message: "kjo".to_owned(),
             averages_message: "isr".to_owned(),
         }
     }

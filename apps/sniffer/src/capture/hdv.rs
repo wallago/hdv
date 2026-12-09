@@ -1,24 +1,26 @@
 //! Reading auction house (HDV) prices out of a decoded message.
 //!
 //! When you open an item in the HDV, the server answers with a message
-//! (`jzs` in the game version this was found on) shaped like:
+//! (`kjo` in December 2026, `jzs` before) shaped like:
 //!
 //! ```text
-//! 1: "type.ankama.com/jzs"
+//! 1: "type.ankama.com/kjo"
 //! 2 {
-//!   1 {                                   one per item shown
-//!     1: 16487                            item id
-//!     2: [999, 11662, 167659, 1999999]    cheapest price per lot (×1, ×10, ×100, ×1000)
-//!     3: 70859                            not known yet
-//!     4: 38                               item type (38 is Bois)
+//!   1: 108                                item type (108 is Bud)
+//!   2 {                                   one per item shown
+//!     1: 63436                            not known yet
+//!     2: [9985, 100000, 0, 0]             cheapest price per lot (×1, ×10, ×100, ×1000)
+//!     3: 108                              item type
+//!     5: 16211                            item id
 //!   }
+//!   3: 16211                              item id
 //! }
 //! ```
 //!
-//! Ankama renames messages with game updates. The type name in the config is
-//! read first, but any message with the same shape is read too, and the
-//! sniffer says which name it came in; `--find` is the way to dig further if
-//! the shape changes as well.
+//! Game updates rename messages *and* renumber their fields (`jzs` had the
+//! entries in field 1 and the item id in entry field 1), so prices are found
+//! by shape, not by name or number; the sniffer says which name they came in.
+//! `--find` is the way to dig further if the shape changes too.
 
 use super::{
     TYPE_PREFIX,
@@ -121,18 +123,17 @@ fn typed(fields: &[Field]) -> Vec<(&str, &[Field])> {
     found
 }
 
-/// Finds every price message inside `fields`, at any depth, and reads the
+/// Finds every price list inside `fields`, at any depth, and reads the
 /// items it lists.
 ///
-/// A message of type `type_name` is read; so is any other that has the
-/// price message's shape (see [`looks_like_prices`]), since Ankama renames
-/// messages with game updates.
-pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<Found<ItemPrices>> {
+/// Ankama renames messages and renumbers their fields with game updates, so
+/// this goes by shape alone (see [`price_entries`]); `type_name` is only the
+/// name expected, to report a rename.
+pub(crate) fn prices(fields: &[Field], _type_name: &str) -> Vec<Found<ItemPrices>> {
     typed(fields)
         .into_iter()
-        .filter(|(name, body)| *name == type_name || looks_like_prices(body))
         .filter_map(|(name, body)| {
-            let items: Vec<_> = messages(body, 1).filter_map(item).collect();
+            let items = price_entries(body);
             (!items.is_empty()).then(|| Found {
                 name: name.to_owned(),
                 items,
@@ -141,44 +142,53 @@ pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<Found<ItemPrices>
         .collect()
 }
 
-/// Whether `body` is shaped like the price message: every field 1 is an
-/// item entry with one to four prices, and field 3 names one of those items.
+/// Reads the item entries of a price list `body`, whatever its field
+/// numbers.
 ///
-/// The field 3 check keeps out other lists of `{ id, [numbers] }` that
-/// happen to look alike.
-fn looks_like_prices(body: &[Field]) -> bool {
-    let Some(shown) = varint(body, 3) else {
-        return false;
-    };
-    let mut entries = 0;
-    let mut names_shown = false;
-    for field in body.iter().filter(|field| field.number == 1) {
-        let Value::Message(entry, _) = &field.value else {
-            return false;
-        };
-        let Some(read) = item(entry) else {
-            return false;
-        };
-        if read.prices.is_empty() || read.prices.len() > LOTS.len() {
-            return false;
-        }
-        entries += 1;
-        names_shown |= read.item == shown;
+/// The body names the item shown, and its type, as plain integers next to
+/// one sub-message per item. An entry is a sub-message with exactly one list
+/// of one to four prices, and holding the item id the body names: that
+/// match is what keeps other `{ id, [numbers] }` lists out. When the type
+/// matches too, the larger number is the item id (types are a few hundred
+/// at most).
+fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
+    let named: Vec<u64> = varints(body).collect();
+    if named.is_empty() {
+        return Vec::new();
     }
-    entries > 0 && names_shown
+    body.iter()
+        .filter_map(|field| match &field.value {
+            Value::Message(entry, _) => Some(entry.as_slice()),
+            _ => None,
+        })
+        .filter_map(|entry| {
+            let mut lists = entry.iter().filter_map(|field| match field.value {
+                Value::Varint(_) => None,
+                _ => packed_reading(&field.value),
+            });
+            let prices = lists.next()?;
+            if lists.next().is_some() || prices.is_empty() || prices.len() > LOTS.len() {
+                return None;
+            }
+            let mut matched: Vec<u64> = varints(entry).filter(|n| named.contains(n)).collect();
+            matched.sort_unstable();
+            matched.dedup();
+            let item = *matched.last()?;
+            let kind = matched
+                .len()
+                .checked_sub(2)
+                .and_then(|i| matched.get(i))
+                .copied();
+            Some(ItemPrices { item, kind, prices })
+        })
+        .collect()
 }
 
-/// Reads one item entry: `{ 1: item, 2: [prices], 4: type }`.
-fn item(fields: &[Field]) -> Option<ItemPrices> {
-    let item = varint(fields, 1)?;
-    let prices = fields
-        .iter()
-        .find(|field| field.number == 2)
-        .and_then(|field| packed_reading(&field.value))?;
-    Some(ItemPrices {
-        item,
-        kind: varint(fields, 4),
-        prices,
+/// Every plain integer directly in `fields`.
+fn varints(fields: &[Field]) -> impl Iterator<Item = u64> + '_ {
+    fields.iter().filter_map(|field| match field.value {
+        Value::Varint(value) => Some(value),
+        _ => None,
     })
 }
 
@@ -316,6 +326,72 @@ mod tests {
         );
         // Two entries are too few to be trusted by shape alone.
         assert_eq!(averages(&fields, "jzs"), Vec::new());
+    }
+
+    /// The `kjo` message from the December 2026 capture: renamed, and its
+    /// fields renumbered.
+    fn captured_kjo() -> Vec<u8> {
+        let prices: Vec<u8> = [9985, 100_000, 0, 0]
+            .into_iter()
+            .flat_map(varint_bytes)
+            .collect();
+        let entry = [
+            int_field(1, 63436),
+            bytes_field(2, &prices),
+            int_field(3, 108),
+            int_field(5, 16211),
+        ]
+        .concat();
+        let body = [
+            int_field(1, 108),
+            bytes_field(2, &entry),
+            int_field(3, 16211),
+        ]
+        .concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/kjo"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        bytes_field(3, &bytes_field(1, &any))
+    }
+
+    #[test]
+    fn reads_renumbered_prices() {
+        let fields = decode(&captured_kjo()).unwrap();
+        assert_eq!(
+            prices(&fields, "jzs"),
+            vec![Found {
+                name: "kjo".to_owned(),
+                items: vec![ItemPrices {
+                    item: 16211,
+                    kind: Some(108),
+                    prices: vec![9985, 100_000, 0, 0]
+                }]
+            }]
+        );
+    }
+
+    #[test]
+    fn ignores_price_history() {
+        // `ivo`: one sub-message per day, `{ sold, price, item, "date" }`.
+        let day = |price| {
+            [
+                int_field(1, 384),
+                int_field(2, price),
+                int_field(3, 16211),
+                bytes_field(4, b"2026-12-09T10:06:02.997824360Z"),
+            ]
+            .concat()
+        };
+        let body = [bytes_field(1, &day(9503)), bytes_field(2, &day(7299))].concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/ivo"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        let fields = decode(&any).unwrap();
+        assert_eq!(prices(&fields, "kjo"), Vec::new());
     }
 
     #[test]
