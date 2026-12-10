@@ -41,8 +41,10 @@ Locate the Hôtel de vente panel and category viewport in a PNG screenshot:
     just scanner::scan --image /tmp/hdv.png --detect-hdv --json
 
 JSON reports `title_anchor`, `panel.bounds`, and `panel.category_region` in
-screenshot pixels. Right and bottom edges are exclusive. Targeted live captures
-also include the title's `logical_center` in Wayland desktop coordinates.
+screenshot pixels. Right and bottom edges are exclusive. When a scrollbar is
+visible, `panel.scrollbar` includes the track and thumb bounds plus `at_top` and
+`at_bottom`. Targeted live captures also include the title's `logical_center`
+in Wayland desktop coordinates.
 
 List the categories visible in the screenshot:
     just scanner::scan --capture --output DP-2 --list-categories --json

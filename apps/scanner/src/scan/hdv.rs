@@ -203,8 +203,23 @@ fn within_one_edit(left: &[char], right: &[char]) -> bool {
 pub(crate) struct HdvPanel {
     /// Outer panel bounds in screenshot pixels.
     pub bounds: Rect,
-    /// Scrollable category and filter viewport in screenshot pixels.
+    /// Category label and checkbox crop in screenshot pixels.
     pub category_region: Rect,
+    /// Sidebar scrollbar geometry when its track and thumb are visible.
+    pub scrollbar: Option<Scrollbar>,
+}
+
+/// The visible sidebar scrollbar track and thumb in screenshot pixels.
+#[derive(Debug, Serialize)]
+pub(crate) struct Scrollbar {
+    /// Bounds of the full track, including the portion above the category crop.
+    pub track: Rect,
+    /// Bounds of the visible thumb.
+    pub thumb: Rect,
+    /// Whether the thumb touches the top of the track.
+    pub at_top: bool,
+    /// Whether the thumb touches the bottom of the track.
+    pub at_bottom: bool,
 }
 
 /// Screenshot pixels in row-major order.
@@ -336,6 +351,12 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
         viewport_bottom.saturating_add(5 * unit).min(image.height - 1),
     )?;
 
+    let category_region = Rect {
+        left,
+        top: viewport_top,
+        right: viewport_right,
+        bottom: viewport_bottom,
+    };
     Some(HdvPanel {
         bounds: Rect {
             left,
@@ -343,13 +364,96 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
             right,
             bottom,
         },
-        category_region: Rect {
-            left,
-            top: viewport_top,
-            right: viewport_right,
-            bottom: viewport_bottom,
-        },
+        category_region,
+        scrollbar: find_scrollbar(image, category_region, seam, unit),
     })
+}
+
+/// Finds a tall, bright strip next to the category crop and locates its thumb.
+fn find_scrollbar(
+    image: &Screenshot,
+    region: Rect,
+    seam: u32,
+    unit: u32,
+) -> Option<Scrollbar> {
+    let edge = region.right;
+    let reference = edge.checked_sub(unit)?;
+    let search_left = edge.saturating_sub(unit / 3).max(region.left);
+    let search_right = edge.saturating_add(unit).min(image.width);
+    let track_at = |x| {
+        longest_run(seam..region.bottom, (unit / 2).max(1), |y| {
+            let rail = image.pixel(x, y);
+            let sidebar = image.pixel(reference, y);
+            rail[0] >= sidebar[0].saturating_add(7)
+                && rail[2] >= rail[0].saturating_add(12)
+        })
+    };
+    let minimum_track_height = (region.bottom - seam) * 2 / 3;
+    let (column, (top, bottom)) = (search_left..search_right)
+        .filter_map(|x| track_at(x).map(|track| (x, track)))
+        .max_by_key(|&(_, (start, end))| end - start)?;
+    if bottom - top < minimum_track_height {
+        return None;
+    }
+
+    let tolerance = (unit / 4).max(1);
+    let same_track = |x| {
+        track_at(x).is_some_and(|(start, end)| {
+            start.abs_diff(top) <= tolerance && end.abs_diff(bottom) <= tolerance
+        })
+    };
+    let left = (search_left..column)
+        .rev()
+        .take_while(|&x| same_track(x))
+        .last()
+        .unwrap_or(column);
+    let right = (column + 1..search_right)
+        .take_while(|&x| same_track(x))
+        .last()
+        .unwrap_or(column)
+        + 1;
+    let center = u32::midpoint(left, right - 1);
+    let (thumb_top, thumb_bottom) = longest_run(top..bottom, 0, |y| {
+        let thumb = image.pixel(center, y);
+        let sidebar = image.pixel(reference, y);
+        thumb[0] >= sidebar[0].saturating_add(35)
+    })?;
+    if thumb_bottom - thumb_top < unit / 2 {
+        return None;
+    }
+
+    Some(Scrollbar {
+        track: Rect { left, top, right, bottom },
+        thumb: Rect { left, top: thumb_top, right, bottom: thumb_bottom },
+        at_top: thumb_top.abs_diff(top) <= tolerance,
+        at_bottom: thumb_bottom.abs_diff(bottom) <= tolerance,
+    })
+}
+
+/// Returns the longest run, allowing bounded gaps between matching rows.
+fn longest_run(
+    rows: std::ops::Range<u32>,
+    max_gap: u32,
+    matches: impl Fn(u32) -> bool,
+) -> Option<(u32, u32)> {
+    let mut best = None;
+    let mut start = None;
+    let mut gap = 0;
+    for y in rows {
+        if matches(y) {
+            gap = 0;
+            let first = *start.get_or_insert(y);
+            if best.is_none_or(|(left, right)| y + 1 - first > right - left) {
+                best = Some((first, y + 1));
+            }
+        } else {
+            gap += 1;
+            if gap > max_gap {
+                start = None;
+            }
+        }
+    }
+    best
 }
 
 /// Finds the widest title-bar seam crossing the OCR title center.
@@ -527,6 +631,43 @@ mod tests {
             .ok_or_else(|| Error::Ocr("synthetic panel was not detected".to_string()))?;
         assert_eq!(panel.bounds, Rect { left: 20, top: 20, right: 219, bottom: 200 });
         assert_eq!(panel.category_region, Rect { left: 20, top: 50, right: 82, bottom: 180 });
+        Ok(())
+    }
+
+    #[test]
+    fn locates_the_full_scrollbar_and_identifies_each_end() -> Result<()> {
+        let mut image = Screenshot {
+            width: 120,
+            height: 200,
+            pixels: vec![[58, 61, 88]; 120 * 200],
+        };
+        let region = Rect { left: 10, top: 65, right: 80, bottom: 180 };
+        for (thumb_top, thumb_bottom, at_top, at_bottom) in
+            [(30, 75, true, false), (135, 180, false, true)]
+        {
+            for y in 30..180 {
+                for x in 80..85 {
+                    image.pixels[y * 120 + x] = if (thumb_top..thumb_bottom).contains(&y) {
+                        [142, 141, 184]
+                    } else {
+                        [68, 71, 97]
+                    };
+                }
+            }
+
+            for y in 90..94 {
+                image.pixels[y * 120 + 64] = [95, 98, 124];
+            }
+
+            let scrollbar = find_scrollbar(&image, region, 20, 16)
+                .ok_or_else(|| Error::Ocr("expected a scrollbar".to_string()))?;
+            assert_eq!(scrollbar.track, Rect { left: 80, top: 30, right: 85, bottom: 180 });
+            assert_eq!(
+                scrollbar.thumb,
+                Rect { left: 80, top: thumb_top as u32, right: 85, bottom: thumb_bottom as u32 }
+            );
+            assert_eq!((scrollbar.at_top, scrollbar.at_bottom), (at_top, at_bottom));
+        }
         Ok(())
     }
 }
