@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Deal, NameLookup } from "../deals";
 import { ItemName } from "./ItemName";
+import { MonthChange, Sparkline, TrendBadge } from "./Trend";
 
 /** Margins to filter on, as fractions. */
 const MARGINS = [0.05, 0.1, 0.2, 0.3, 0.5];
-
-/** Below this, the average barely moved over two weeks. */
-const STEADY = 0.05;
 
 /** From this margin up, a deal stands out in the list. */
 const BIG_MARGIN = 0.3;
@@ -33,26 +31,11 @@ export function ago(iso: string, now: number = Date.now()): string {
   return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
 }
 
-/** Whether the item's average holds steady, from its two-week history. */
-export function stability(deal: Deal): string {
-  if (deal.average_spread === null || (deal.average_days ?? 0) < 2) {
-    return "new";
-  }
-  return deal.average_spread < STEADY ? "steady" : `moves ±${percent(deal.average_spread)}`;
-}
-
-/** The colour class for `stability`: steady is good, moving is a warning. */
-function stabilityClass(label: string): string {
-  if (label === "steady") {
-    return "steady";
-  }
-  return label === "new" ? "new" : "moves";
-}
-
-/** The count, best profit and best margin of the deals shown. */
+/** The count, best profit, best margin and falling items of the deals shown. */
 function Summary({ deals }: { deals: Deal[] }) {
   const best = Math.max(0, ...deals.map((deal) => deal.profit));
   const margin = Math.max(0, ...deals.map((deal) => deal.margin));
+  const falling = deals.filter((deal) => deal.trend === "falling").length;
   return (
     <div className="summary">
       <div className="tiles">
@@ -61,27 +44,31 @@ function Summary({ deals }: { deals: Deal[] }) {
           <strong>{deals.length}</strong>
         </div>
         <div className="tile">
-          <span>Best profit</span>
+          <span>Max profit</span>
           <strong className="good">{kamas(best)}</strong>
         </div>
         <div className="tile">
-          <span>Best margin</span>
+          <span>Max margin</span>
           <strong>{percent(margin)}</strong>
+        </div>
+        <div className="tile">
+          <span>Falling</span>
+          <strong className={falling > 0 ? "bad" : undefined}>{falling}</strong>
         </div>
       </div>
     </div>
   );
 }
 
-/** One deal: the item and its profit, then the lot's numbers. */
+/** One deal: the item, its price line and its profit, then the lot's numbers. */
 function DealRow({ deal, names }: { deal: Deal; names: NameLookup }) {
-  const steadiness = stability(deal);
   return (
     <li className="deal">
       <div className="line">
         <span className="name">
           <ItemName itemId={deal.item_id} lookup={names} />
         </span>
+        <Sparkline fields={deal} />
         <strong className="profit">+{kamas(deal.profit)}</strong>
       </div>
       <div className="meta">
@@ -93,7 +80,8 @@ function DealRow({ deal, names }: { deal: Deal; names: NameLookup }) {
         <span className={deal.margin >= BIG_MARGIN ? "margin big" : "margin"}>
           {percent(deal.margin)}
         </span>
-        <span className={stabilityClass(steadiness)}>{steadiness}</span>
+        <TrendBadge fields={deal} />
+        <MonthChange fields={deal} />
         <span>{ago(deal.seen_at)}</span>
       </div>
     </li>
@@ -109,6 +97,7 @@ export function Deals({
   names: NameLookup;
 }) {
   const [minMargin, setMinMargin] = useState(0.1);
+  const [skipFalling, setSkipFalling] = useState(false);
   const [deals, setDeals] = useState<Deal[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -123,6 +112,8 @@ export function Deals({
   }, [load, minMargin]);
 
   useEffect(refresh, [refresh]);
+
+  const shown = deals?.filter((deal) => !(skipFalling && deal.trend === "falling")) ?? null;
 
   return (
     <section>
@@ -143,6 +134,14 @@ export function Deals({
         </fieldset>
         <button
           type="button"
+          className={skipFalling ? "chip toggle on" : "chip toggle"}
+          aria-pressed={skipFalling}
+          onClick={() => setSkipFalling(!skipFalling)}
+        >
+          Skip falling
+        </button>
+        <button
+          type="button"
           className={loading ? "icon spin" : "icon"}
           aria-label="Refresh"
           onClick={refresh}
@@ -159,12 +158,15 @@ export function Deals({
       {deals?.length === 0 && (
         <p className="empty">No deal yet. Run the sniffer and browse the HDV to bring prices in.</p>
       )}
-      {deals !== null && deals.length > 0 && (
+      {deals !== null && deals.length > 0 && shown?.length === 0 && (
+        <p className="empty">Every deal at this margin is on a falling item.</p>
+      )}
+      {shown !== null && shown.length > 0 && (
         <>
-          <Summary deals={deals} />
+          <Summary deals={shown} />
           <h2>Under the average</h2>
           <ul aria-label="Deals">
-            {deals.map((deal) => (
+            {shown.map((deal) => (
               <DealRow key={`${deal.item_id}-${deal.lot_size}`} deal={deal} names={names} />
             ))}
           </ul>
@@ -172,7 +174,8 @@ export function Deals({
       )}
       <p className="hint">
         Profit is what reselling the lot unit by unit at the game's average would bring, after the
-        2% listing tax. Prefer steady items that sell often.
+        2% listing tax. The trend is the slope of the game's daily average over two weeks: a deal on
+        a falling item may have to be resold under today's average.
       </p>
     </section>
   );

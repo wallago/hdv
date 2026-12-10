@@ -181,20 +181,23 @@ button.icon {
 
 .tiles {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 
 .tile span {
   display: block;
-  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--muted);
 }
 
 .tile strong {
-  font-size: 24px;
+  font-size: clamp(18px, 5vw, 24px);
   font-variant-numeric: tabular-nums;
 }
 
@@ -316,4 +319,42 @@ input {
 
 .buttons button:disabled {
   opacity: 0.6;
+}
+
+.bad {
+  color: var(--error);
+}
+
+.up {
+  color: var(--accent);
+}
+
+.down {
+  color: var(--error);
+}
+
+/* Trend label and the average's line over 30 days */
+.trend {
+  white-space: nowrap;
+}
+
+.line .trend {
+  flex: none;
+  font-size: 13px;
+}
+
+.spark {
+  flex: none;
+  align-self: center;
+}
+
+/* "Skip falling", beside the margin chips */
+.chip.toggle {
+  margin-bottom: 10px;
+  color: var(--muted);
+}
+
+.chip.toggle.on {
+  color: var(--error);
+  border-color: var(--error);
 }
