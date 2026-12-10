@@ -58,7 +58,7 @@
             # The sniffer links against libpcap to read packets.
             libpcap
           ];
-          # Runtime tools for the read-only UI scanner.
+          # Runtime tools for the live UI scanner.
           devTools = with pkgs; [
             rust-analyzer
             git-cliff
@@ -66,6 +66,7 @@
             cargo-edit
             grim
             tesseract
+            wlrctl
           ];
 
           # Builds the sniffer (the `hdv` command) with the same nightly as the dev shell

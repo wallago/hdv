@@ -8,6 +8,7 @@ inside the sidebar.
 
 - Niri with the Wayland virtual pointer protocol enabled.
 - `grim` for output capture.
+- `wlrctl` on `PATH` for left-clicking category checkboxes.
 - Tesseract with the French and English language data (`fra` and `eng`).
 
 ## Usage
@@ -20,7 +21,8 @@ List the visible Niri window metadata:
 
     just scanner::scan --list-windows
 
-Open the HDV category panel on an unrotated output, then run:
+From the Nix dev shell, open the HDV category panel on an unrotated output,
+then run:
 
     just scanner::scan --output DP-2 --json
 

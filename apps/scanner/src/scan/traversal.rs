@@ -121,8 +121,24 @@ async fn select_page(
             return Err(Error::Ocr(format!("checkbox selection did not settle on this page at '{name}'")));
         }
 
+        tracing::debug!(
+            category = %name,
+            checkbox = ?category.checkbox,
+            checked_before = ?category.checked,
+            "Selecting category"
+        );
         interface.click(category.checkbox).await?;
+        tracing::debug!(category = %name, "Capturing checkbox state after click");
         *page = interface.observe().await?;
+        let observed = page.categories.iter().find(|current| normalize(&current.name) == key);
+        tracing::debug!(
+            category = %name,
+            found = observed.is_some(),
+            checked_after = ?observed.and_then(|current| current.checked),
+            scroll_before = ?position,
+            scroll_after = ?page.scroll,
+            "Observed category after click"
+        );
         if !page.scroll.is_some_and(|current| {
             current.offset == position.offset
                 && current.at_top == position.at_top
@@ -130,9 +146,7 @@ async fn select_page(
         }) {
             return Err(Error::Ocr(format!("HDV sidebar moved while selecting '{name}'")));
         }
-        if !page.categories.iter().any(|current| {
-            normalize(&current.name) == key && current.checked == Some(true)
-        }) {
+        if !observed.is_some_and(|current| current.checked == Some(true)) {
             return Err(Error::Ocr(format!("could not verify that '{name}' was selected")));
         }
     }

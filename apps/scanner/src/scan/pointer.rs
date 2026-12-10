@@ -1,6 +1,6 @@
-//! Output-scoped Wayland wheel input.
+//! Wayland pointer movement, scrolling, and checkbox clicks.
 
-use std::{collections::HashMap, fmt::Display};
+use std::{collections::HashMap, fmt::Display, io::ErrorKind, process::Command, thread, time::Duration};
 
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum,
@@ -32,27 +32,52 @@ pub(crate) enum Direction {
     Down,
 }
 
-/// The input sent after moving the pointer to the target.
-#[derive(Clone, Copy)]
-enum Action {
-    /// Send a vertical wheel event.
-    Scroll(Direction),
-    /// Press and release the left mouse button.
-    Click,
-}
-
 /// Moves the pointer to the category panel and sends four wheel notches.
 pub(crate) fn scroll(output_name: &str, target: Target, direction: Direction) -> Result<()> {
-    send(output_name, target, Action::Scroll(direction))
+    move_pointer(output_name, target, Some(direction))
 }
 
-/// Clicks the center of a category checkbox.
+/// Moves to the checkbox and uses the seat pointer to left-click it.
 pub(crate) fn click(output_name: &str, target: Target) -> Result<()> {
-    send(output_name, target, Action::Click)
+    tracing::debug!(
+        output = output_name,
+        point = ?target.point,
+        screenshot_size = ?target.pixels,
+        "Moving pointer to category checkbox"
+    );
+    move_pointer(output_name, target, None)?;
+    const POINTER_SETTLE_MS: u64 = 500;
+    tracing::debug!(wait_ms = POINTER_SETTLE_MS, "Wayland pointer move acknowledged");
+    thread::sleep(Duration::from_millis(POINTER_SETTLE_MS));
+    tracing::debug!("Running wlrctl pointer click left");
+    let result = Command::new("wlrctl")
+        .args(["pointer", "click", "left"])
+        .output()
+        .map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                Error::Input("checkbox selection requires wlrctl on PATH".to_string())
+            } else {
+                Error::Io(error)
+            }
+        })?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    tracing::debug!(
+        status = %result.status,
+        stderr = %stderr.trim(),
+        "wlrctl finished"
+    );
+    if !result.status.success() {
+        return Err(Error::Command {
+            program: "wlrctl".to_string(),
+            status: result.status.to_string(),
+            stderr: stderr.trim().to_string(),
+        });
+    }
+    Ok(())
 }
 
-/// Sends one action on the named Wayland output.
-fn send(output_name: &str, target: Target, action: Action) -> Result<()> {
+/// Moves on the named Wayland output and optionally sends a wheel event.
+fn move_pointer(output_name: &str, target: Target, direction: Option<Direction>) -> Result<()> {
     let (x, y) = target.point;
     let (width, height) = target.pixels;
     if x >= width || y >= height {
@@ -90,28 +115,19 @@ fn send(output_name: &str, target: Target, action: Action) -> Result<()> {
     pointer.motion_absolute(0, x, y, width, height);
     pointer.frame();
 
-    match action {
-        Action::Scroll(direction) => {
-            let steps = match direction {
-                Direction::Up => -4,
-                Direction::Down => 4,
-            };
-            pointer.axis_source(wl_pointer::AxisSource::Wheel);
-            pointer.axis_discrete(
-                0,
-                wl_pointer::Axis::VerticalScroll,
-                f64::from(steps) * 15.0,
-                steps,
-            );
-            pointer.frame();
-        }
-        Action::Click => {
-            const BTN_LEFT: u32 = 0x110;
-            pointer.button(0, BTN_LEFT, wl_pointer::ButtonState::Pressed);
-            pointer.frame();
-            pointer.button(0, BTN_LEFT, wl_pointer::ButtonState::Released);
-            pointer.frame();
-        }
+    if let Some(direction) = direction {
+        let steps = match direction {
+            Direction::Up => -4,
+            Direction::Down => 4,
+        };
+        pointer.axis_source(wl_pointer::AxisSource::Wheel);
+        pointer.axis_discrete(
+            0,
+            wl_pointer::Axis::VerticalScroll,
+            f64::from(steps) * 15.0,
+            steps,
+        );
+        pointer.frame();
     }
     queue.roundtrip(&mut state).map_err(wayland_error)?;
     pointer.destroy();
