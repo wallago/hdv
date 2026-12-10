@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { deal, fakeBackend } from "../test-data";
-import { ago, Deals, kamas, stability } from "./Deals";
+import { ago, Deals, kamas } from "./Deals";
 
 const names = async () => null;
 
@@ -17,11 +17,24 @@ test("lists each deal with its numbers", async () => {
     "1 000 each",
     "avg 1 222",
     "20%",
-    "steady",
+    "flat",
+    "-1% vs 30d",
     "5 min ago",
   ]) {
     expect(item.getByText(text)).toBeTruthy();
   }
+  expect(item.getByRole("img", { name: "Average over 3 days, 1230 to 1222" })).toBeTruthy();
+});
+
+test("flags falling items, and skips them on demand", async () => {
+  const falling = deal({ item_id: 2, trend: "falling", week_change: -0.12 });
+  render(<Deals load={fakeBackend([deal(), falling]).deals} names={names} />);
+  expect(await screen.findAllByRole("listitem")).toHaveLength(2);
+  expect(screen.getByText("▼ falling -12%/wk")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Skip falling" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.queryByText("▼ falling -12%/wk")).toBeNull();
+  expect(screen.getByRole("button", { name: "Skip falling", pressed: true })).toBeTruthy();
 });
 
 test("filters on the margin picked", async () => {
@@ -59,6 +72,4 @@ test("formats like the game", () => {
   expect(ago("2026-12-07T11:58:00Z", now)).toBe("2 min ago");
   expect(ago("2026-12-07T09:00:00Z", now)).toBe("3 h ago");
   expect(ago("2026-12-04T12:00:00Z", now)).toBe("3 d ago");
-  expect(stability(deal({ average_days: 1 }))).toBe("new");
-  expect(stability(deal({ average_spread: 0.12 }))).toBe("moves ±12%");
 });
