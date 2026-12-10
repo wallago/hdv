@@ -51,6 +51,13 @@ pub struct Args {
         conflicts_with_all = ["list_outputs", "list_windows"]
     )]
     pub detect_hdv: bool,
+    /// Recognise the categories visible in one HDV screenshot.
+    #[arg(
+        long,
+        requires = "scan_input",
+        conflicts_with_all = ["detect_hdv", "list_outputs", "list_windows"]
+    )]
+    pub list_categories: bool,
     /// Destination for a screenshot captured with --capture.
     #[arg(long, value_name = "PATH", default_value = "hdv-scan.png")]
     pub screenshot: PathBuf,

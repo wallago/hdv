@@ -1,8 +1,8 @@
 //! OCR through the Tesseract command-line interface.
 
-use std::path::Path;
+use std::{path::Path, process::Stdio};
 
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt, process::Command};
 
 use crate::{
     prelude::*,
@@ -30,6 +30,35 @@ pub(crate) async fn recognize(
         .output()
         .await?;
 
+    parse_output(program, output)
+}
+
+/// Runs the TSV recognizer on a preprocessed grayscale image in memory.
+pub(crate) async fn recognize_crop(
+    program: &str,
+    language: &str,
+    pgm: &[u8],
+) -> Result<OcrResult> {
+    let mut child = Command::new(program)
+        .args(["stdin", "stdout", "--psm", "6", "-l", language, "tsv"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| Error::Ocr("could not open Tesseract stdin".to_string()))?;
+    let write_image = async move { stdin.write_all(pgm).await };
+    let (written, output) = tokio::join!(write_image, child.wait_with_output());
+    let result = parse_output(program, output?)?;
+    written?;
+    Ok(result)
+}
+
+/// Checks Tesseract's exit status and parses its TSV response.
+fn parse_output(program: &str, output: std::process::Output) -> Result<OcrResult> {
     if !output.status.success() {
         return Err(Error::Command {
             program: program.to_string(),

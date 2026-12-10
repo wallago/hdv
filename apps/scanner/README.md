@@ -36,9 +36,21 @@ Save a screenshot for debugging:
 Capture only the visible Dofus window (case-insensitive title/app_id match):
     cargo run -p hdv-scan -- --capture --window dofus --json
 
-Locate the Hôtel de vente title and report its screenshot coordinates:
+Locate the Hôtel de vente panel and category viewport in a PNG screenshot:
     just scanner::scan --capture --window Ganymede --detect-hdv --json
     just scanner::scan --image /tmp/hdv.png --detect-hdv --json
+
+JSON reports `title_anchor`, `panel.bounds`, and `panel.category_region` in
+screenshot pixels. Right and bottom edges are exclusive. Targeted live captures
+also include the title's `logical_center` in Wayland desktop coordinates.
+
+List the categories visible in the screenshot:
+    just scanner::scan --capture --output DP-2 --list-categories --json
+    just scanner::scan --image /tmp/hdv.png --list-categories --json
+
+Category JSON includes the label, label bounds, checkbox bounds, checkbox state,
+and mean OCR confidence. The bounds use screenshot pixels and `checked` is
+`null` when the screenshot does not establish a state.
 
 Keep the original whole-desktop capture and image workflows:
     cargo run -p hdv-scan -- --capture --json

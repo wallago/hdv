@@ -1,4 +1,6 @@
-//! Locates the market title in full-image OCR.
+//! Locates the market title and panel in a screenshot.
+
+use std::{fs::File, io::BufReader, path::Path};
 
 use serde::Serialize;
 
@@ -10,9 +12,9 @@ use crate::{
 /// Normalized market title with spaces removed.
 const TITLE: &str = "hoteldevente";
 
-/// Raw screenshot coordinates of the market title.
+/// A rectangle in screenshot pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub(crate) struct TitleAnchor {
+pub(crate) struct Rect {
     /// Left edge in screenshot pixels.
     pub left: u32,
     /// Top edge in screenshot pixels.
@@ -23,7 +25,10 @@ pub(crate) struct TitleAnchor {
     pub bottom: u32,
 }
 
-impl TitleAnchor {
+/// Raw screenshot coordinates of the market title.
+pub(crate) type TitleAnchor = Rect;
+
+impl Rect {
     /// Returns the union of the first word and every subsequent word.
     fn from_words(first: &OcrWord, rest: &[&OcrWord]) -> Self {
         let mut bounds = Self {
@@ -72,7 +77,9 @@ pub(crate) fn find_title(words: &[OcrWord], lines: &[OcrLine]) -> Result<TitleAn
 
     let mut ordered: Vec<_> = words
         .iter()
-        .filter(|word| word.width > 0 && word.height > 0)
+        .filter(|word| {
+            word.width > 0 && word.height > 0 && word.text.chars().any(char::is_alphanumeric)
+        })
         .collect();
     ordered.sort_by_key(|word| (word.page, word.left, word.top));
 
@@ -191,6 +198,213 @@ fn within_one_edit(left: &[char], right: &[char]) -> bool {
     }
 }
 
+/// The market window and its scrollable filter sidebar.
+#[derive(Debug, Serialize)]
+pub(crate) struct HdvPanel {
+    /// Outer panel bounds in screenshot pixels.
+    pub bounds: Rect,
+    /// Scrollable category and filter viewport in screenshot pixels.
+    pub category_region: Rect,
+}
+
+/// Screenshot pixels in row-major order.
+#[derive(Debug)]
+pub(crate) struct Screenshot {
+    /// Width in pixels.
+    width: u32,
+    /// Height in pixels.
+    height: u32,
+    /// Decoded pixel values.
+    pixels: Vec<[u8; 3]>,
+}
+
+impl Screenshot {
+    /// Decodes a PNG capture, expanding palette and low-bit-depth images.
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let image_error = |error| {
+            Error::Input(format!("could not decode PNG {}: {error}", path.display()))
+        };
+        let mut reader = decoder.read_info().map_err(image_error)?;
+        let size = reader
+            .output_buffer_size()
+            .filter(|&size| size <= 128 * 1024 * 1024)
+            .ok_or_else(|| Error::Input("PNG exceeds the screenshot size limit".to_string()))?;
+        let mut bytes = vec![0; size];
+        let frame = reader.next_frame(&mut bytes).map_err(image_error)?;
+        let pixels = &bytes[..frame.buffer_size()];
+        let pixels = match frame.color_type {
+            png::ColorType::Rgb => pixels.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect(),
+            png::ColorType::Rgba => pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect(),
+            png::ColorType::Grayscale => pixels.iter().map(|&p| [p; 3]).collect(),
+            png::ColorType::GrayscaleAlpha => pixels.chunks_exact(2).map(|p| [p[0]; 3]).collect(),
+            png::ColorType::Indexed => {
+                return Err(Error::Input("PNG palette was not expanded".to_string()));
+            }
+        };
+        Ok(Self {
+            width: frame.width,
+            height: frame.height,
+            pixels,
+        })
+    }
+
+    /// Reads a pixel inside the screenshot.
+    pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        self.pixels[y as usize * self.width as usize + x as usize]
+    }
+}
+
+/// Finds the HDV panel and category viewport in a PNG screenshot.
+pub(crate) fn detect_panel(path: &Path, title: TitleAnchor) -> Result<HdvPanel> {
+    let image = Screenshot::open(path)?;
+    locate_panel(&image, title)
+}
+
+/// Finds the panel using an already decoded screenshot.
+pub(crate) fn locate_panel(image: &Screenshot, title: TitleAnchor) -> Result<HdvPanel> {
+    panel_bounds(image, title)
+        .ok_or_else(|| Error::Ocr("could not locate the HDV panel boundaries".to_string()))
+}
+
+/// Uses the title seam to bound the market and the sidebar fill to locate its viewport.
+fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
+    let unit = title.bottom.checked_sub(title.top)?;
+    if unit < 4 || title.left >= title.right || title.right > image.width || title.bottom >= image.height {
+        return None;
+    }
+
+    let (left, right, seam) = title_seam(image, title, unit)?;
+    let inset = (right - left) / 12;
+    let probes = [
+        left + inset,
+        left + 3 * inset,
+        left + 8 * inset,
+        right - inset,
+    ];
+    let top = strongest_row_edge(
+        image,
+        &probes,
+        title.top.saturating_sub(2 * unit).max(1),
+        title.top,
+    )?;
+
+    let sample_y = seam.checked_add((9 * unit).max((right - left) / 3))?;
+    let sample_end = sample_y.checked_add(unit)?;
+    if sample_end > image.height {
+        return None;
+    }
+    let sample_x = left + inset;
+    let mut samples: Vec<_> = (sample_y - unit..sample_end)
+        .map(|y| image.pixel(sample_x, y))
+        .collect();
+    samples.sort_unstable();
+    let fill = samples[samples.len() / 2];
+    let matches_fill = |x, y| color_distance(image.pixel(x, y), fill) <= 6;
+    let viewport_right = (sample_x..left + 5 * inset)
+        .find(|&x| (sample_y - unit..sample_end)
+            .filter(|&y| matches_fill(x, y))
+            .count()
+            < unit as usize)?;
+    if viewport_right < left + 2 * inset || fill[2] < fill[0].saturating_add(12) {
+        return None;
+    }
+
+    let sidebar_step = (viewport_right - left) / 8;
+    let fills_row = |y| {
+        (1..8)
+            .filter(|&column| matches_fill(left + column * sidebar_step, y))
+            .count()
+            >= 5
+    };
+    if !fills_row(sample_y) {
+        return None;
+    }
+    let viewport_top = (seam..sample_y).rev().find(|&y| !fills_row(y))? + 1;
+    let viewport_bottom = (sample_y + 3 * unit..image.height)
+        .find(|&y| {
+            !fills_row(y)
+                && probes.iter().filter(|&&x| {
+                    image.pixel(x, y)[0].saturating_sub(image.pixel(x, y - 1)[0]) >= 10
+                }).count() >= 3
+        })?;
+    let bottom = strongest_row_edge(
+        image,
+        &probes,
+        viewport_bottom + unit,
+        viewport_bottom.saturating_add(5 * unit).min(image.height - 1),
+    )?;
+
+    Some(HdvPanel {
+        bounds: Rect {
+            left,
+            top,
+            right,
+            bottom,
+        },
+        category_region: Rect {
+            left,
+            top: viewport_top,
+            right: viewport_right,
+            bottom: viewport_bottom,
+        },
+    })
+}
+
+/// Finds the widest title-bar seam crossing the OCR title center.
+fn title_seam(image: &Screenshot, title: TitleAnchor, unit: u32) -> Option<(u32, u32, u32)> {
+    let center = u32::midpoint(title.left, title.right);
+    (title.bottom..title.bottom.saturating_add(2 * unit).min(image.height))
+        .filter_map(|y| {
+            let on_seam = |x| {
+                let above = image.pixel(x, y.saturating_sub(2));
+                let below = image.pixel(x, y);
+                above[0].saturating_sub(below[0]) >= 22
+                    && below[2] >= below[0].saturating_add(12)
+            };
+            let step = (unit / 4).clamp(1, 4);
+            let edge = |columns: &mut dyn Iterator<Item = u32>| {
+                columns
+                    .scan(0, |gap, x| {
+                        *gap = if on_seam(x) { 0 } else { *gap + 1 };
+                        (*gap <= 3).then_some((x, *gap))
+                    })
+                    .filter(|&(_, gap)| gap == 0)
+                    .map(|(x, _)| x)
+                    .last()
+            };
+            let left = edge(&mut (0..=center).rev().step_by(step as usize))?;
+            let right = edge(&mut (center..image.width).step_by(step as usize))? + 1;
+            (left < title.left && right > title.right && right - left > 12 * unit)
+                .then_some((left, right, y))
+        })
+        .max_by_key(|&(left, right, _)| right - left)
+}
+
+/// Finds a horizontal boundary supported by the middle two of four pixel probes.
+fn strongest_row_edge(image: &Screenshot, probes: &[u32; 4], start: u32, end: u32) -> Option<u32> {
+    (start..end)
+        .map(|y| {
+            let mut differences = probes.map(|x| {
+                color_distance(image.pixel(x, y - 1), image.pixel(x, y))
+            });
+            differences.sort_unstable();
+            (differences[1] + differences[2], y)
+        })
+        .max()
+        .filter(|&(strength, _)| strength >= 35)
+        .map(|(_, y)| y)
+}
+
+/// Sums the absolute differences between corresponding RGB channels.
+fn color_distance(a: [u8; 3], b: [u8; 3]) -> u16 {
+    a.into_iter()
+        .zip(b)
+        .map(|(left, right)| u16::from(left.abs_diff(right)))
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +434,7 @@ mod tests {
     fn reconstructs_a_title_across_ocr_blocks() -> Result<()> {
         let words = [
             word("vente", 86, 20, 32),
+            word("!", 10, 20, 15),
             word("Hôtel", 30, 20, 32),
             word("de", 67, 21, 14),
         ];
@@ -264,5 +479,54 @@ mod tests {
             word("Hôtel de vente", 30, 20, 88),
             word("Hôtel de vente", 30, 80, 88),
         ], &[]).is_err());
+    }
+
+    #[test]
+    fn rejects_a_title_without_panel_edges() {
+        let image = Screenshot {
+            width: 200,
+            height: 200,
+            pixels: vec![[30, 30, 50]; 200 * 200],
+        };
+        let title = Rect {
+            left: 80,
+            top: 20,
+            right: 120,
+            bottom: 30,
+        };
+        assert!(panel_bounds(&image, title).is_none());
+    }
+
+    #[test]
+    fn locates_panel_and_sidebar_from_relative_edges() -> Result<()> {
+        let mut image = Screenshot {
+            width: 240,
+            height: 220,
+            pixels: vec![[180, 160, 100]; 240 * 220],
+        };
+        for y in 20..200 {
+            for x in 20..220 {
+                image.pixels[y * 240 + x] = match y {
+                    20..36 => [110, 110, 140],
+                    36..50 => [36, 38, 57],
+                    123..132 if (32..45).contains(&x) => [38, 40, 57],
+                    50..180 if x < 82 => [58, 61, 88],
+                    50..180 => [28, 29, 49],
+                    180 => [73, 76, 101],
+                    _ => [58, 61, 88],
+                };
+            }
+        }
+        let title = Rect {
+            left: 100,
+            top: 24,
+            right: 140,
+            bottom: 34,
+        };
+        let panel = panel_bounds(&image, title)
+            .ok_or_else(|| Error::Ocr("synthetic panel was not detected".to_string()))?;
+        assert_eq!(panel.bounds, Rect { left: 20, top: 20, right: 219, bottom: 200 });
+        assert_eq!(panel.category_region, Rect { left: 20, top: 50, right: 82, bottom: 180 });
+        Ok(())
     }
 }
