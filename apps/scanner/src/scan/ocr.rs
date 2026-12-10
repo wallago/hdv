@@ -28,13 +28,13 @@ pub(crate) async fn recognize(
         .ok_or_else(|| Error::Ocr("could not open Tesseract stdin".to_string()))?;
     let write_image = async move { stdin.write_all(image).await };
     let (written, output) = tokio::join!(write_image, child.wait_with_output());
-    let result = parse_output(program, output?)?;
+    let result = parse_output(program, &output?)?;
     written?;
     Ok(result)
 }
 
 /// Checks Tesseract's exit status and parses its TSV response.
-fn parse_output(program: &str, output: std::process::Output) -> Result<OcrResult> {
+fn parse_output(program: &str, output: &std::process::Output) -> Result<OcrResult> {
     if !output.status.success() {
         return Err(Error::Command {
             program: program.to_string(),
@@ -106,6 +106,7 @@ fn parse_tsv(tsv: &str) -> Result<OcrResult> {
     Ok(OcrResult { lines, words })
 }
 
+/// Parses a numeric TSV field and reports the row if it is invalid.
 fn parse_number<T: std::str::FromStr>(value: &str, row: usize) -> Result<T> {
     value
         .parse()

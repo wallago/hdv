@@ -183,7 +183,7 @@ fn validate_move(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::{collections::VecDeque, future::{Future, ready}};
 
     use super::*;
     /// Recorded requests issued to the mock.
@@ -204,20 +204,20 @@ mod tests {
     }
 
     impl CategoryInterface for Mock {
-        async fn observe(&mut self) -> Result<CategoryPage> {
-            self.frames.pop_front().unwrap_or_else(|| {
+        fn observe(&mut self) -> impl Future<Output = Result<CategoryPage>> {
+            ready(self.frames.pop_front().unwrap_or_else(|| {
                 Err(Error::Ocr("HDV panel is no longer visible".to_string()))
-            })
+            }))
         }
 
-        async fn scroll(&mut self, direction: Direction) -> Result<()> {
+        fn scroll(&mut self, direction: Direction) -> impl Future<Output = Result<()>> {
             self.input.push(Input::Scroll(direction));
-            Ok(())
+            ready(Ok(()))
         }
 
-        async fn click(&mut self, checkbox: Rect) -> Result<()> {
+        fn click(&mut self, checkbox: Rect) -> impl Future<Output = Result<()>> {
             self.input.push(Input::Click(checkbox));
-            Ok(())
+            ready(Ok(()))
         }
     }
 

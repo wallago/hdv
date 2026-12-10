@@ -250,10 +250,20 @@ impl Screenshot {
         let frame = reader.next_frame(&mut bytes).map_err(image_error)?;
         let pixels = &bytes[..frame.buffer_size()];
         let pixels = match frame.color_type {
-            png::ColorType::Rgb => pixels.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect(),
-            png::ColorType::Rgba => pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect(),
+            png::ColorType::Rgb => pixels.as_chunks::<3>().0.to_vec(),
+            png::ColorType::Rgba => pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[red, green, blue, _]| [red, green, blue])
+                .collect(),
             png::ColorType::Grayscale => pixels.iter().map(|&p| [p; 3]).collect(),
-            png::ColorType::GrayscaleAlpha => pixels.chunks_exact(2).map(|p| [p[0]; 3]).collect(),
+            png::ColorType::GrayscaleAlpha => pixels
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[gray, _]| [gray; 3])
+                .collect(),
             png::ColorType::Indexed => {
                 return Err(Error::Input("PNG palette was not expanded".to_string()));
             }
@@ -645,11 +655,12 @@ mod tests {
         };
         let region = Rect { left: 10, top: 65, right: 80, bottom: 180 };
         for (thumb_top, thumb_bottom, at_top, at_bottom) in
-            [(30, 75, true, false), (135, 180, false, true)]
+            [(30_u16, 75_u16, true, false), (135, 180, false, true)]
         {
+            let thumb_rows = usize::from(thumb_top)..usize::from(thumb_bottom);
             for y in 30..180 {
                 for x in 80..85 {
-                    image.pixels[y * 120 + x] = if (thumb_top..thumb_bottom).contains(&y) {
+                    image.pixels[y * 120 + x] = if thumb_rows.contains(&y) {
                         [142, 141, 184]
                     } else {
                         [68, 71, 97]
@@ -669,7 +680,12 @@ mod tests {
             assert_eq!(scrollbar.track, Rect { left: 80, top: 30, right: 85, bottom: 180 });
             assert_eq!(
                 scrollbar.thumb,
-                Rect { left: 80, top: thumb_top as u32, right: 85, bottom: thumb_bottom as u32 }
+                Rect {
+                    left: 80,
+                    top: u32::from(thumb_top),
+                    right: 85,
+                    bottom: u32::from(thumb_bottom),
+                }
             );
             assert_eq!((scrollbar.at_top, scrollbar.at_bottom), (at_top, at_bottom));
         }

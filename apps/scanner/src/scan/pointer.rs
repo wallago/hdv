@@ -33,6 +33,7 @@ pub(crate) enum Direction {
 }
 
 /// The input sent after moving the pointer to the target.
+#[derive(Clone, Copy)]
 enum Action {
     /// Send a vertical wheel event.
     Scroll(Direction),
