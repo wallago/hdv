@@ -125,8 +125,6 @@ async fn select_page(
     page: &CategoryPage,
     attempts: &mut Vec<String>,
 ) -> Result<()> {
-    let repeat_first = attempts.is_empty();
-    let mut first = None;
     let mut clicked = HashSet::new();
     for category in page.categories.iter().filter(|category| category.checked == Some(false)) {
         if !clicked.insert(normalize(&category.name)) {
@@ -142,19 +140,11 @@ async fn select_page(
         );
         interface.click(category.checkbox).await?;
         attempts.push(category.name.clone());
-        if repeat_first && clicked.len() == 1 {
-            first = Some(category);
-        }
-        if clicked.len() == 2 && let Some(category) = first.take() {
-            tracing::debug!(category = %category.name, "Clicking the first category again");
-            interface.click(category.checkbox).await?;
-            attempts.push(category.name.clone());
-        }
     }
     Ok(())
 }
 
-/// Scrolls upward until the first page is confirmed.
+/// Sends an upward scroll and confirms the top in a fresh observation.
 async fn seek_top(
     interface: &mut impl CategoryInterface,
     page: &mut CategoryPage,
@@ -163,22 +153,21 @@ async fn seek_top(
         return Ok(Some(Stop::UnknownStart));
     };
     for _ in 0..MAX_STEPS {
-        if position.at_top {
-            return Ok(None);
-        }
-
         interface.scroll(Direction::Up).await?;
         *page = interface.observe().await?;
-        if let Some(stop) = validate_move(position, page.scroll, Direction::Up) {
-            return Ok(Some(stop));
-        }
         let Some(next) = page.scroll else {
             return Ok(Some(Stop::LostScrollbar));
         };
+        if next.at_top {
+            return Ok(None);
+        }
+        if let Some(stop) = validate_move(position, Some(next), Direction::Up) {
+            return Ok(Some(stop));
+        }
         position = next;
     }
 
-    Ok((!position.at_top).then_some(Stop::PageLimit))
+    Ok(Some(Stop::PageLimit))
 }
 
 /// Validates the movement of the thumb after one scroll request.
@@ -278,13 +267,17 @@ mod tests {
             (page(&["Fruit"], 20, true), Stop::NoPageOverlap),
         ] {
             let mut interface = Mock {
-                frames: [Ok(page(&["Aile"], 0, false)), Ok(next)].into(),
+                frames: [
+                    Ok(page(&["Aile"], 0, false)),
+                    Ok(page(&["Aile"], 0, false)),
+                    Ok(next),
+                ].into(),
                 input: Vec::new(),
             };
             let report = scan(&mut interface).await?;
             assert_eq!(report.stop, expected);
             assert_eq!(report.categories.len(), 1);
-            assert_eq!(interface.input, [Input::Scroll(Direction::Down)]);
+            assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
         }
         Ok(())
     }
@@ -294,13 +287,14 @@ mod tests {
         let mut interface = Mock {
             frames: [
                 Ok(page(&["Aile"], 0, false)),
+                Ok(page(&["Aile"], 0, false)),
                 Err(Error::Ocr("HDV panel is no longer visible".to_string())),
             ].into(),
             input: Vec::new(),
         };
         let result = scan(&mut interface).await;
         assert!(result.is_err_and(|error| error.to_string().contains("HDV panel")));
-        assert_eq!(interface.input, [Input::Scroll(Direction::Down)]);
+        assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
     }
 
     #[tokio::test]
@@ -322,22 +316,22 @@ mod tests {
         let mut next = page(&["Alliage", "Bois", "Cuir"], 24, true);
         next.categories[2].checked = None;
         let mut interface = Mock {
-            frames: [Ok(initial), Ok(next)].into(),
+            frames: [Ok(page(&names, 0, false)), Ok(initial), Ok(next)].into(),
             input: Vec::new(),
         };
 
         let report = scan(&mut interface).await?;
         assert_eq!(report.stop, Stop::ReachedBottom);
-        assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Aile", "Fleur"]);
+        assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Fleur"]);
         assert_eq!(report.categories[0].checked, Some(false));
         assert_eq!(report.categories[1].checked, Some(true));
         assert_eq!(report.categories[3].checked, None);
         assert_eq!(
             interface.input,
             [
+                Input::Scroll(Direction::Up),
                 Input::Click(first),
                 Input::Click(second),
-                Input::Click(first),
                 Input::Click(third),
                 Input::Scroll(Direction::Down),
             ]

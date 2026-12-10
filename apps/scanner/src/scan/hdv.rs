@@ -305,6 +305,22 @@ impl Screenshot {
         (region.left < region.right && region.top < region.bottom).then_some(region)
     }
 
+    /// Encodes bright, nearly neutral text for full-frame title recognition.
+    pub(crate) fn title_mask(&self) -> Result<Vec<u8>> {
+        let mut pgm = Vec::new();
+        writeln!(pgm, "P5\n{} {}\n255", self.width, self.height)?;
+        pgm.extend(self.pixels.iter().map(|&[red, green, blue]| {
+            let darkest = red.min(green).min(blue);
+            let brightest = red.max(green).max(blue);
+            if darkest >= 200 && brightest - darkest <= 32 {
+                0
+            } else {
+                255
+            }
+        }));
+        Ok(pgm)
+    }
+
     /// Encodes an upscaled, contrast-stretched grayscale crop as PGM.
     pub(crate) fn grayscale_crop(&self, region: Rect) -> Result<Vec<u8>> {
         let width = region.right - region.left;

@@ -94,7 +94,15 @@ impl LiveCategoryInterface<'_> {
         }
 
         let result = scan::ocr::recognize(program, language, png).await?;
-        let title = scan::hdv::find_title(&result.words, &result.lines)?;
+        let title = match scan::hdv::find_title(&result.words, &result.lines) {
+            Ok(title) => title,
+            Err(error) => {
+                tracing::debug!(%error, "Retrying full-frame title recognition with a bright-text mask");
+                let mask = image.title_mask()?;
+                let result = scan::ocr::recognize(program, language, &mask).await?;
+                scan::hdv::find_title(&result.words, &result.lines)?
+            }
+        };
         let page = scan::categories::recognize(image, title, program, language).await?;
         Ok((title, page))
     }
@@ -117,10 +125,25 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
         let target = self.target.take().ok_or_else(|| {
             Error::Input("live scrolling requires a fresh HDV observation".to_string())
         })?;
+        let title = self.last_title.ok_or_else(|| {
+            Error::Input("live scrolling requires a confirmed HDV title".to_string())
+        })?;
+        let title_target = scan::pointer::Target {
+            point: (
+                u32::midpoint(title.left, title.right),
+                u32::midpoint(title.top, title.bottom),
+            ),
+            pixels: target.pixels,
+        };
         let output = self.output.to_string();
-        tokio::task::spawn_blocking(move || scan::pointer::scroll(&output, target, direction))
-            .await
-            .map_err(|error| Error::Input(format!("Wayland scroll task failed: {error}")))??;
+        tokio::task::spawn_blocking(move || {
+            tracing::debug!("Clicking the HDV title before scrolling");
+            scan::pointer::click(&output, title_target)?;
+            std::thread::sleep(Duration::from_millis(250));
+            scan::pointer::scroll(&output, target, direction)
+        })
+        .await
+        .map_err(|error| Error::Input(format!("Wayland scroll task failed: {error}")))??;
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok(())
     }
