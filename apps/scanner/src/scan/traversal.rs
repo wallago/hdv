@@ -1,6 +1,6 @@
 //! Bounded traversal of the live category interface.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -52,8 +52,10 @@ pub(crate) enum Stop {
 /// Ordered categories and the reason the scan stopped.
 #[derive(Debug, Serialize)]
 pub(crate) struct Report {
-    /// First recorded state of each normalized category label after page selection.
+    /// Latest observation of each normalized category, in discovery order.
     pub categories: Vec<Category>,
+    /// Category labels for which a click was sent successfully.
+    pub selection_attempts: Vec<String>,
     /// Reason the scan finished or returned partial results.
     pub stop: Stop,
 }
@@ -61,7 +63,13 @@ pub(crate) struct Report {
 impl Report {
     /// Creates a report for an early stop before a confirmed start.
     fn empty(stop: Stop) -> Self {
-        Self { categories: Vec::new(), stop }
+        Self { categories: Vec::new(), selection_attempts: Vec::new(), stop }
+    }
+
+    /// Returns the accumulated report with its final stop reason.
+    fn stopped(mut self, stop: Stop) -> Self {
+        self.stop = stop;
+        self
     }
 }
 
@@ -73,21 +81,29 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Repor
     }
 
     let mut previous_keys = HashSet::new();
-    let mut seen = HashSet::new();
-    let mut categories = Vec::new();
+    let mut indices = HashMap::new();
+    let mut report = Report::empty(Stop::PageLimit);
     for step in 0..=MAX_STEPS {
         let keys: HashSet<_> = page.categories.iter().map(|cat| normalize(&cat.name)).collect();
         if step != 0 && previous_keys.is_disjoint(&keys) {
-            return Ok(Report { categories, stop: Stop::NoPageOverlap });
+            return Ok(report.stopped(Stop::NoPageOverlap));
         }
         let Some(position) = page.scroll else {
-            return Ok(Report { categories, stop: Stop::LostScrollbar });
+            return Ok(report.stopped(Stop::LostScrollbar));
         };
-        select_page(interface, &mut page, position).await?;
-        previous_keys = page.categories.iter().map(|cat| normalize(&cat.name)).collect();
-        categories.extend(page.categories.into_iter().filter(|cat| seen.insert(normalize(&cat.name))));
+        select_page(interface, &page, &mut report.selection_attempts).await?;
+        previous_keys = keys;
+        for category in page.categories {
+            let key = normalize(&category.name);
+            if let Some(&index) = indices.get(&key) {
+                report.categories[index] = category;
+            } else {
+                indices.insert(key, report.categories.len());
+                report.categories.push(category);
+            }
+        }
         if position.at_bottom {
-            return Ok(Report { categories, stop: Stop::ReachedBottom });
+            return Ok(report.stopped(Stop::ReachedBottom));
         }
         if step == MAX_STEPS {
             break;
@@ -96,60 +112,46 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Repor
         interface.scroll(Direction::Down).await?;
         page = interface.observe().await?;
         if let Some(stop) = validate_move(position, page.scroll, Direction::Down) {
-            return Ok(Report { categories, stop });
+            return Ok(report.stopped(stop));
         }
     }
 
-    Ok(Report { categories, stop: Stop::PageLimit })
+    Ok(report)
 }
 
-/// Selects and verifies the visibly unchecked boxes before leaving a page.
+/// Clicks the visibly unchecked boxes from the same observation.
 async fn select_page(
     interface: &mut impl CategoryInterface,
-    page: &mut CategoryPage,
-    position: ScrollPosition,
+    page: &CategoryPage,
+    attempts: &mut Vec<String>,
 ) -> Result<()> {
+    let repeat_first = attempts.is_empty();
+    let mut first = None;
     let mut clicked = HashSet::new();
-    loop {
-        let Some(category) = page.categories.iter().find(|category| category.checked == Some(false))
-        else {
-            return Ok(());
-        };
-        let key = normalize(&category.name);
-        let name = category.name.clone();
-        if clicked.len() == MAX_CLICKS_PER_PAGE || !clicked.insert(key.clone()) {
-            return Err(Error::Ocr(format!("checkbox selection did not settle on this page at '{name}'")));
+    for category in page.categories.iter().filter(|category| category.checked == Some(false)) {
+        if !clicked.insert(normalize(&category.name)) {
+            continue;
         }
-
+        if clicked.len() > MAX_CLICKS_PER_PAGE {
+            return Err(Error::Ocr("too many unchecked categories in one frame".to_string()));
+        }
         tracing::debug!(
-            category = %name,
+            category = %category.name,
             checkbox = ?category.checkbox,
-            checked_before = ?category.checked,
-            "Selecting category"
+            "Selecting category from the current frame"
         );
         interface.click(category.checkbox).await?;
-        tracing::debug!(category = %name, "Capturing checkbox state after click");
-        *page = interface.observe().await?;
-        let observed = page.categories.iter().find(|current| normalize(&current.name) == key);
-        tracing::debug!(
-            category = %name,
-            found = observed.is_some(),
-            checked_after = ?observed.and_then(|current| current.checked),
-            scroll_before = ?position,
-            scroll_after = ?page.scroll,
-            "Observed category after click"
-        );
-        if !page.scroll.is_some_and(|current| {
-            current.offset == position.offset
-                && current.at_top == position.at_top
-                && current.at_bottom == position.at_bottom
-        }) {
-            return Err(Error::Ocr(format!("HDV sidebar moved while selecting '{name}'")));
+        attempts.push(category.name.clone());
+        if repeat_first && clicked.len() == 1 {
+            first = Some(category);
         }
-        if !observed.is_some_and(|current| current.checked == Some(true)) {
-            return Err(Error::Ocr(format!("could not verify that '{name}' was selected")));
+        if clicked.len() == 2 && let Some(category) = first.take() {
+            tracing::debug!(category = %category.name, "Clicking the first category again");
+            interface.click(category.checkbox).await?;
+            attempts.push(category.name.clone());
         }
     }
+    Ok(())
 }
 
 /// Scrolls upward until the first page is confirmed.
@@ -263,7 +265,7 @@ mod tests {
         };
         let report = scan(&mut interface).await?;
         let names = report.categories.iter().map(|cat| cat.name.as_str()).collect::<Vec<_>>();
-        assert_eq!(names, ["Aile", "Écorce", "Fruit"]);
+        assert_eq!(names, ["Aile", " ecorce ", "Fruit"]);
         assert_eq!(report.stop, Stop::ReachedBottom);
         assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
         Ok(())
@@ -302,61 +304,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn selects_only_unchecked_boxes_and_verifies_each_before_scrolling() -> Result<()> {
-        let names = ["Aile", "Alliage", "Bois", "Cuir"];
+    async fn clicks_unchecked_boxes_without_capturing_until_after_scroll() -> Result<()> {
+        let names = ["Aile", "Alliage", "Bois", "Cuir", "Fleur"];
         let mut initial = page(&names, 0, false);
         initial.categories[0].checked = Some(false);
         initial.categories[1].checked = Some(false);
+        initial.categories[1].checkbox.top += 10;
+        initial.categories[1].checkbox.bottom += 10;
         initial.categories[3].checked = None;
+        initial.categories[4].checked = Some(false);
+        initial.categories[4].checkbox.top += 20;
+        initial.categories[4].checkbox.bottom += 20;
         let first = initial.categories[0].checkbox;
+        let second = initial.categories[1].checkbox;
+        let third = initial.categories[4].checkbox;
 
-        let mut after_first = page(&names, 0, false);
-        after_first.categories[1].checked = Some(false);
-        after_first.categories[1].checkbox.top += 10;
-        after_first.categories[1].checkbox.bottom += 10;
-        after_first.categories[3].checked = None;
-        let second = after_first.categories[1].checkbox;
-
-        let mut after_second = page(&names, 0, false);
-        after_second.categories[3].checked = None;
+        let mut next = page(&["Alliage", "Bois", "Cuir"], 24, true);
+        next.categories[2].checked = None;
         let mut interface = Mock {
-            frames: [
-                Ok(initial),
-                Ok(after_first),
-                Ok(after_second),
-                Ok(page(&["Bois", "Cuir"], 24, true)),
-            ].into(),
+            frames: [Ok(initial), Ok(next)].into(),
             input: Vec::new(),
         };
 
         let report = scan(&mut interface).await?;
         assert_eq!(report.stop, Stop::ReachedBottom);
-        assert_eq!(report.categories[0].checked, Some(true));
+        assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Aile", "Fleur"]);
+        assert_eq!(report.categories[0].checked, Some(false));
         assert_eq!(report.categories[1].checked, Some(true));
         assert_eq!(report.categories[3].checked, None);
         assert_eq!(
             interface.input,
-            [Input::Click(first), Input::Click(second), Input::Scroll(Direction::Down)]
+            [
+                Input::Click(first),
+                Input::Click(second),
+                Input::Click(first),
+                Input::Click(third),
+                Input::Scroll(Direction::Down),
+            ]
         );
+        assert!(interface.frames.is_empty());
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn stops_before_scrolling_if_the_click_cannot_be_verified() {
-        let mut initial = page(&["Aile"], 0, false);
-        initial.categories[0].checked = Some(false);
-        let checkbox = initial.categories[0].checkbox;
-        let mut unchanged = page(&["Aile"], 0, false);
-        unchanged.categories[0].checked = Some(false);
-        let mut interface = Mock {
-            frames: [Ok(initial), Ok(unchanged)].into(),
-            input: Vec::new(),
-        };
-
-        let result = scan(&mut interface).await;
-        assert!(result.is_err_and(|error| {
-            error.to_string().contains("could not verify that 'Aile' was selected")
-        }));
-        assert_eq!(interface.input, [Input::Click(checkbox)]);
     }
 }

@@ -32,13 +32,14 @@ pub(crate) enum Direction {
     Down,
 }
 
-/// Moves the pointer to the category panel and sends four wheel notches.
+/// Moves the pointer to the category panel and sends twelve wheel notches.
 pub(crate) fn scroll(output_name: &str, target: Target, direction: Direction) -> Result<()> {
     move_pointer(output_name, target, Some(direction))
 }
 
 /// Moves to the checkbox and uses the seat pointer to left-click it.
 pub(crate) fn click(output_name: &str, target: Target) -> Result<()> {
+    const POINTER_SETTLE_MS: u64 = 250;
     tracing::debug!(
         output = output_name,
         point = ?target.point,
@@ -46,7 +47,6 @@ pub(crate) fn click(output_name: &str, target: Target) -> Result<()> {
         "Moving pointer to category checkbox"
     );
     move_pointer(output_name, target, None)?;
-    const POINTER_SETTLE_MS: u64 = 500;
     tracing::debug!(wait_ms = POINTER_SETTLE_MS, "Wayland pointer move acknowledged");
     thread::sleep(Duration::from_millis(POINTER_SETTLE_MS));
     tracing::debug!("Running wlrctl pointer click left");
@@ -117,8 +117,8 @@ fn move_pointer(output_name: &str, target: Target, direction: Option<Direction>)
 
     if let Some(direction) = direction {
         let steps = match direction {
-            Direction::Up => -4,
-            Direction::Down => 4,
+            Direction::Up => -12,
+            Direction::Down => 12,
         };
         pointer.axis_source(wl_pointer::AxisSource::Wheel);
         pointer.axis_discrete(

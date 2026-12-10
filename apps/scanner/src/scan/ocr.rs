@@ -15,8 +15,27 @@ pub(crate) async fn recognize(
     language: &str,
     image: &[u8],
 ) -> Result<OcrResult> {
+    recognize_with_layout(program, language, image, "6").await
+}
+
+/// Reads a tightly cropped line of text.
+pub(crate) async fn recognize_line(
+    program: &str,
+    language: &str,
+    image: &[u8],
+) -> Result<OcrResult> {
+    recognize_with_layout(program, language, image, "7").await
+}
+
+/// Runs the TSV recognizer with the selected page segmentation mode.
+async fn recognize_with_layout(
+    program: &str,
+    language: &str,
+    image: &[u8],
+    psm: &str,
+) -> Result<OcrResult> {
     let mut child = Command::new(program)
-        .args(["stdin", "stdout", "--psm", "6", "-l", language, "tsv"])
+        .args(["stdin", "stdout", "--psm", psm, "-l", language, "tsv"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

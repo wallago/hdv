@@ -1,20 +1,15 @@
 //! Category checkbox detection and cropped OCR.
 
-use std::io::Write;
-
 use serde::Serialize;
 
 use crate::{
     prelude::*,
     scan::{
-        hdv::{self, Rect, Screenshot, TitleAnchor},
+        hdv::{self, Rect, Screenshot, TitleAnchor, luminance},
         ocr,
         types::OcrWord,
     },
 };
-
-/// Integer scale of the image sent to Tesseract.
-const OCR_SCALE: u32 = 2;
 
 /// A category label paired with the checkbox in the same row.
 #[derive(Clone, Debug, Serialize)]
@@ -67,7 +62,7 @@ pub(crate) async fn recognize(
         return Err(Error::Ocr("no category checkbox outlines were found".to_string()));
     }
 
-    let pgm = category_crop(image, region)?;
+    let pgm = image.grayscale_crop(region)?;
     let result = ocr::recognize(program, language, &pgm).await?;
     let categories = checkboxes
         .into_iter()
@@ -85,24 +80,6 @@ pub(crate) async fn recognize(
         at_bottom: bar.at_bottom,
     });
     Ok(CategoryPage { categories, scroll, region })
-}
-
-/// Encodes the category crop as a contrast-stretched grayscale PGM.
-fn category_crop(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
-    let width = region.right - region.left;
-    let height = region.bottom - region.top;
-    let mut pgm = Vec::new();
-    writeln!(pgm, "P5\n{} {}\n255", width * OCR_SCALE, height * OCR_SCALE)?;
-    for y in 0..height * OCR_SCALE {
-        for x in 0..width * OCR_SCALE {
-            let grey = luminance(image.pixel(
-                region.left + x / OCR_SCALE,
-                region.top + y / OCR_SCALE,
-            ));
-            pgm.push(grey.saturating_sub(35).saturating_mul(2));
-        }
-    }
-    Ok(pgm)
 }
 
 /// Searches the left side of the crop for square checkbox outlines.
@@ -203,11 +180,11 @@ fn label_for_checkbox(
         })
         .map(|word| {
             let bounds = Rect {
-                left: crop.left + word.left / OCR_SCALE,
-                top: crop.top + word.top / OCR_SCALE,
-                right: crop.left + word.left.saturating_add(word.width).div_ceil(OCR_SCALE),
-                bottom: crop.top + word.top.saturating_add(word.height).div_ceil(OCR_SCALE),
-            };
+                left: word.left,
+                top: word.top,
+                right: word.left.saturating_add(word.width),
+                bottom: word.top.saturating_add(word.height),
+            }.from_ocr_crop(crop);
             (word, bounds)
         })
         .filter(|(_, bounds)| {
@@ -236,14 +213,6 @@ fn label_for_checkbox(
         checked,
         confidence: confidence / f32::from(count),
     })
-}
-
-/// Converts RGB to an integer grayscale value.
-fn luminance([red, green, blue]: [u8; 3]) -> u8 {
-    u16::midpoint(
-        u16::from(green),
-        u16::midpoint(u16::from(red), u16::from(blue)),
-    ).to_le_bytes()[0]
 }
 
 #[cfg(test)]

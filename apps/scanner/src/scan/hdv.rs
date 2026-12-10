@@ -1,6 +1,6 @@
 //! Locates the market title and panel in a screenshot.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use serde::Serialize;
 
@@ -11,6 +11,9 @@ use crate::{
 
 /// Normalized market title with spaces removed.
 const TITLE: &str = "hoteldevente";
+
+/// Integer scale of the preprocessed images sent to Tesseract.
+pub(crate) const OCR_SCALE: u32 = 2;
 
 /// A rectangle in screenshot pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -29,6 +32,16 @@ pub(crate) struct Rect {
 pub(crate) type TitleAnchor = Rect;
 
 impl Rect {
+    /// Maps bounds from an upscaled OCR crop into screenshot pixels.
+    pub(crate) fn from_ocr_crop(self, crop: Self) -> Self {
+        Self {
+            left: crop.left.saturating_add(self.left / OCR_SCALE),
+            top: crop.top.saturating_add(self.top / OCR_SCALE),
+            right: crop.right.min(crop.left.saturating_add(self.right.div_ceil(OCR_SCALE))),
+            bottom: crop.bottom.min(crop.top.saturating_add(self.bottom.div_ceil(OCR_SCALE))),
+        }
+    }
+
     /// Returns the union of the first word and every subsequent word.
     fn from_words(first: &OcrWord, rest: &[&OcrWord]) -> Self {
         let mut bounds = Self {
@@ -280,10 +293,50 @@ impl Screenshot {
         (self.width, self.height)
     }
 
+    /// Crops the last known title with room for small movements and OCR box variation.
+    pub(crate) fn title_region(&self, title: TitleAnchor) -> Option<Rect> {
+        let height = title.bottom.checked_sub(title.top)?;
+        let region = Rect {
+            left: title.left.saturating_sub(height),
+            top: title.top.saturating_sub(height / 2),
+            right: title.right.saturating_add(height).min(self.width),
+            bottom: title.bottom.saturating_add(height / 2).min(self.height),
+        };
+        (region.left < region.right && region.top < region.bottom).then_some(region)
+    }
+
+    /// Encodes an upscaled, contrast-stretched grayscale crop as PGM.
+    pub(crate) fn grayscale_crop(&self, region: Rect) -> Result<Vec<u8>> {
+        let width = region.right - region.left;
+        let height = region.bottom - region.top;
+        let mut pgm = Vec::new();
+        writeln!(pgm, "P5
+{} {}
+255", width * OCR_SCALE, height * OCR_SCALE)?;
+        for y in 0..height * OCR_SCALE {
+            for x in 0..width * OCR_SCALE {
+                let grey = luminance(self.pixel(
+                    region.left + x / OCR_SCALE,
+                    region.top + y / OCR_SCALE,
+                ));
+                pgm.push(grey.saturating_sub(35).saturating_mul(2));
+            }
+        }
+        Ok(pgm)
+    }
+
     /// Reads a pixel inside the screenshot.
     pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
         self.pixels[y as usize * self.width as usize + x as usize]
     }
+}
+
+/// Converts RGB to an integer grayscale value.
+pub(crate) fn luminance([red, green, blue]: [u8; 3]) -> u8 {
+    u16::midpoint(
+        u16::from(green),
+        u16::midpoint(u16::from(red), u16::from(blue)),
+    ).to_le_bytes()[0]
 }
 
 /// Finds the panel using an already decoded screenshot.
@@ -690,5 +743,15 @@ mod tests {
             assert_eq!((scrollbar.at_top, scrollbar.at_bottom), (at_top, at_bottom));
         }
         Ok(())
+    }
+
+    #[test]
+    fn maps_upscaled_title_bounds_back_to_the_screenshot() {
+        let crop = Rect { left: 100, top: 200, right: 250, bottom: 240 };
+        let text = Rect { left: 21, top: 7, right: 171, bottom: 33 };
+        assert_eq!(
+            text.from_ocr_crop(crop),
+            Rect { left: 110, top: 203, right: 186, bottom: 217 }
+        );
     }
 }
