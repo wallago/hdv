@@ -16,9 +16,9 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         return scan::capture::list_windows(&args.niri_tool).await;
     }
 
-    let image = if args.capture {
+    let (image, geometry) = if args.capture {
         let destination = args.save_image.as_deref().unwrap_or(&args.screenshot);
-        scan::capture::capture(
+        let geometry = scan::capture::capture(
             &args.capture_tool,
             &args.niri_tool,
             destination,
@@ -26,9 +26,9 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
             args.window.as_deref(),
         )
         .await?;
-        destination
+        (destination, geometry)
     } else if let Some(image) = args.image.as_deref() {
-        image
+        (image, None)
     } else {
         return Err(Error::Input(
             "choose --image <PATH>, --capture, --list-outputs, or --list-windows".to_string(),
@@ -37,10 +37,21 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
 
     let result = scan::ocr::recognize(&args.ocr_tool, &args.language, image).await?;
     if args.detect_hdv {
-        let title = scan::hdv::find_title(&result.words)?;
+        let title = scan::hdv::find_title(&result.words, &result.lines)?;
         if args.json {
+            let logical_center = if let Some(geometry) = geometry {
+                let pixels = scan::capture::png_dimensions(image)?;
+                let center = (
+                    f64::midpoint(f64::from(title.left), f64::from(title.right)),
+                    f64::midpoint(f64::from(title.top), f64::from(title.bottom)),
+                );
+                geometry.logical_point(pixels, center)
+            } else {
+                None
+            };
             let output = serde_json::to_string_pretty(&serde_json::json!({
                 "title_anchor": title,
+                "logical_center": logical_center.map(|(x, y)| serde_json::json!({ "x": x, "y": y })),
             }))
             .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
             println!("{output}");

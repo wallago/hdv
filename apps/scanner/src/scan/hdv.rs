@@ -2,7 +2,10 @@
 
 use serde::Serialize;
 
-use crate::{prelude::*, scan::types::OcrWord};
+use crate::{
+    prelude::*,
+    scan::types::{OcrLine, OcrWord},
+};
 
 /// Normalized market title with spaces removed.
 const TITLE: &str = "hoteldevente";
@@ -30,6 +33,7 @@ impl TitleAnchor {
             bottom: first.top.saturating_add(first.height),
         };
         for word in rest {
+            bounds.left = bounds.left.min(word.left);
             bounds.top = bounds.top.min(word.top);
             bounds.right = bounds.right.max(word.left.saturating_add(word.width));
             bounds.bottom = bounds.bottom.max(word.top.saturating_add(word.height));
@@ -58,16 +62,20 @@ pub(crate) fn normalize(text: &str) -> String {
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Locates the unique best title match by the words' visual positions.
-pub(crate) fn find_title(words: &[OcrWord]) -> Result<TitleAnchor> {
+/// Locates the unique best title match using OCR lines and word positions.
+pub(crate) fn find_title(words: &[OcrWord], lines: &[OcrLine]) -> Result<TitleAnchor> {
+    let mut exact = Vec::new();
+    let mut approximate = Vec::new();
+    for line in lines {
+        record_line_matches(line, &mut exact, &mut approximate);
+    }
+
     let mut ordered: Vec<_> = words
         .iter()
         .filter(|word| word.width > 0 && word.height > 0)
         .collect();
     ordered.sort_by_key(|word| (word.page, word.left, word.top));
 
-    let mut exact = Vec::new();
-    let mut approximate = Vec::new();
     for (index, first) in ordered.iter().copied().enumerate() {
         let mut text = title_letters(&first.text);
         let mut following = Vec::new();
@@ -100,6 +108,34 @@ pub(crate) fn find_title(words: &[OcrWord]) -> Result<TitleAnchor> {
         [anchor] => Ok(*anchor),
         [] => Err(Error::Ocr("could not locate the Hôtel de vente title".to_string())),
         _ => Err(Error::Ocr("found multiple Hôtel de vente title matches".to_string())),
+    }
+}
+
+/// Matches title words in Tesseract line order, allowing overlapping boxes.
+fn record_line_matches(
+    line: &OcrLine,
+    exact: &mut Vec<TitleAnchor>,
+    approximate: &mut Vec<TitleAnchor>,
+) {
+    let words: Vec<_> = line
+        .words
+        .iter()
+        .filter(|word| word.width > 0 && word.height > 0)
+        .map(|word| (word, title_letters(&word.text)))
+        .filter(|(_, letters)| !letters.is_empty())
+        .collect();
+
+    for (index, (first, letters)) in words.iter().enumerate() {
+        let mut text = letters.clone();
+        let mut following = Vec::new();
+        for (next, letters) in &words[index + 1..] {
+            text.push_str(letters);
+            if text.chars().count() > TITLE.len() + 1 {
+                break;
+            }
+            following.push(*next);
+            record_match(first, &following, &text, exact, approximate);
+        }
     }
 }
 
@@ -188,23 +224,45 @@ mod tests {
             word("de", 67, 21, 14),
         ];
         assert_eq!(
-            find_title(&words)?,
+            find_title(&words, &[])?,
             TitleAnchor { left: 30, top: 20, right: 118, bottom: 33 }
         );
         Ok(())
     }
 
     #[test]
+    fn reconstructs_a_title_with_overlapping_boxes_on_one_ocr_line() -> Result<()> {
+        let words = [
+            word("Hôtel", 30, 20, 155),
+            word("de", 96, 20, 22),
+            word("vente", 127, 20, 58),
+        ];
+        let line = OcrLine {
+            page: 1,
+            block: 1,
+            paragraph: 1,
+            line: 1,
+            text: "Hôtel de vente".to_string(),
+            words: words.to_vec(),
+        };
+        assert_eq!(
+            find_title(&words, &[line])?,
+            TitleAnchor { left: 30, top: 20, right: 185, bottom: 32 }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn accepts_one_ocr_character_error() {
-        assert!(find_title(&[word("Hôte1 de vente", 30, 20, 88)]).is_ok());
+        assert!(find_title(&[word("Hôte1 de vente", 30, 20, 88)], &[]).is_ok());
     }
 
     #[test]
     fn rejects_missing_or_ambiguous_titles() {
-        assert!(find_title(&[word("Inventaire", 30, 20, 60)]).is_err());
+        assert!(find_title(&[word("Inventaire", 30, 20, 60)], &[]).is_err());
         assert!(find_title(&[
             word("Hôtel de vente", 30, 20, 88),
             word("Hôtel de vente", 30, 80, 88),
-        ]).is_err());
+        ], &[]).is_err());
     }
 }

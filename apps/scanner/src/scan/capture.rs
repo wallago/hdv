@@ -1,6 +1,6 @@
 //! Wayland screenshot capture and Niri window/output discovery.
 
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -49,6 +49,46 @@ struct WorkspaceInfo {
     is_active: bool,
 }
 
+/// The logical desktop rectangle represented by a targeted capture.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CaptureGeometry {
+    /// Global logical x origin.
+    x: i32,
+    /// Global logical y origin.
+    y: i32,
+    /// Logical width.
+    width: u32,
+    /// Logical height.
+    height: u32,
+}
+
+impl CaptureGeometry {
+    /// Maps a screenshot point to the global Wayland logical coordinate plane.
+    pub(crate) fn logical_point(
+        self,
+        pixels: (u32, u32),
+        point: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let (width, height) = (f64::from(pixels.0), f64::from(pixels.1));
+        if self.width == 0
+            || self.height == 0
+            || !(0.0..width).contains(&point.0)
+            || !(0.0..height).contains(&point.1)
+        {
+            return None;
+        }
+        Some((
+            f64::from(self.x) + point.0 * f64::from(self.width) / width,
+            f64::from(self.y) + point.1 * f64::from(self.height) / height,
+        ))
+    }
+
+    /// Formats the logical rectangle for `grim -g`.
+    fn grim_region(self) -> String {
+        format!("{},{} {}x{}", self.x, self.y, self.width, self.height)
+    }
+}
+
 /// Captures a screenshot using `grim`, optionally restricting it to a Niri output or window.
 ///
 /// # Errors
@@ -61,15 +101,16 @@ pub(crate) async fn capture(
     destination: &Path,
     output: Option<&str>,
     window_match: Option<&str>,
-) -> Result<()> {
+) -> Result<Option<CaptureGeometry>> {
     let mut command = Command::new(program);
 
-    if let Some(window_match) = window_match {
+    let geometry = if let Some(window_match) = window_match {
         let geometry = window_geometry(niri, window_match).await?;
-        command.arg("-g").arg(geometry);
+        command.arg("-g").arg(geometry.grim_region());
+        Some(geometry)
     } else if let Some(output) = output {
         let connected = outputs(niri).await?;
-        if !connected.iter().any(|candidate| candidate.name == output) {
+        let Some(target) = connected.iter().find(|candidate| candidate.name == output) else {
             let names = connected
                 .iter()
                 .map(|candidate| candidate.name.as_str())
@@ -78,14 +119,39 @@ pub(crate) async fn capture(
                 "output '{output}' was not found; connected outputs: {}",
                 names.join(", ")
             )));
-        }
+        };
         command.arg("-o").arg(output);
-    }
+        Some(CaptureGeometry {
+            x: target.x,
+            y: target.y,
+            width: target.width,
+            height: target.height,
+        })
+    } else {
+        None
+    };
 
     let result = command.arg(destination).output().await?;
     ensure_success(program, result.status, &result.stderr)?;
     tracing::info!("Screenshot saved to {}", destination.display());
-    Ok(())
+    Ok(geometry)
+}
+
+/// Reads the physical pixel dimensions from the PNG written by `grim`.
+pub(crate) fn png_dimensions(path: &Path) -> Result<(u32, u32)> {
+    let mut header = [0; 24];
+    std::fs::File::open(path)?.read_exact(&mut header)?;
+    let [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        w0, w1, w2, w3, h0, h1, h2, h3] = header
+    else {
+        return Err(Error::Input(format!("{} has an invalid PNG header", path.display())));
+    };
+    let width = u32::from_be_bytes([w0, w1, w2, w3]);
+    let height = u32::from_be_bytes([h0, h1, h2, h3]);
+    if width == 0 || height == 0 {
+        return Err(Error::Input(format!("{} has invalid PNG dimensions", path.display())));
+    }
+    Ok((width, height))
 }
 
 /// Prints connected outputs and their logical geometry as JSON.
@@ -116,8 +182,8 @@ pub(crate) async fn list_windows(niri: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolves a case-insensitive title/app-id query to a `grim` geometry string.
-async fn window_geometry(niri: &str, query: &str) -> Result<String> {
+/// Resolves a case-insensitive title/app-id query to logical capture geometry.
+async fn window_geometry(niri: &str, query: &str) -> Result<CaptureGeometry> {
     let windows = windows(niri).await?;
     let query = query.to_lowercase();
     let matches = windows
@@ -228,7 +294,12 @@ async fn window_geometry(niri: &str, query: &str) -> Result<String> {
         height,
         "Resolved Niri window geometry"
     );
-    Ok(format!("{x},{y} {width}x{height}"))
+    Ok(CaptureGeometry {
+        x,
+        y,
+        width: width.unsigned_abs(),
+        height: height.unsigned_abs(),
+    })
 }
 
 /// Queries and parses the Niri windows response.
@@ -429,5 +500,21 @@ mod tests {
     fn rejects_out_of_range_window_coordinates() {
         assert!(round_i32(f64::INFINITY).is_err());
         assert!(round_i32(f64::from(i32::MAX) * 2.0).is_err());
+    }
+
+    #[test]
+    fn maps_fractionally_scaled_pixels_from_a_negative_origin() {
+        let geometry = CaptureGeometry {
+            x: -1920,
+            y: -1152,
+            width: 800,
+            height: 600,
+        };
+        assert_eq!(
+            geometry.logical_point((1000, 750), (250.0, 375.0)),
+            Some((-1720.0, -852.0))
+        );
+        assert_eq!(geometry.logical_point((1000, 750), (1000.0, 0.0)), None);
+        assert_eq!(geometry.logical_point((0, 750), (0.0, 0.0)), None);
     }
 }
