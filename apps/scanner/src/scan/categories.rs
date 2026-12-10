@@ -1,6 +1,6 @@
 //! Category checkbox detection and cropped OCR.
 
-use std::{io::Write, path::Path};
+use std::io::Write;
 
 use serde::Serialize;
 
@@ -17,7 +17,7 @@ use crate::{
 const OCR_SCALE: u32 = 2;
 
 /// A category label paired with the checkbox in the same row.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Category {
     /// Recognised label.
     pub name: String,
@@ -31,33 +31,60 @@ pub(crate) struct Category {
     pub confidence: f32,
 }
 
+/// Scrollbar position measured in the same frame as the categories.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollPosition {
+    /// Distance from the top of the track to the top of the thumb.
+    pub offset: u32,
+    /// Whether the thumb is at the top.
+    pub at_top: bool,
+    /// Whether the thumb is at the bottom.
+    pub at_bottom: bool,
+}
+
+/// Visible categories and their scrollbar position.
+#[derive(Debug)]
+pub(crate) struct CategoryPage {
+    /// Categories in screenshot order.
+    pub categories: Vec<Category>,
+    /// Scrollbar position, if visible.
+    pub scroll: Option<ScrollPosition>,
+    /// Bounds of the category area in the source screenshot.
+    pub region: Rect,
+}
+
 /// Locates the category crop, detects checkbox outlines, and reads visible labels.
 pub(crate) async fn recognize(
-    path: &Path,
+    image: &Screenshot,
     title: TitleAnchor,
     program: &str,
     language: &str,
-) -> Result<Vec<Category>> {
-    let image = Screenshot::open(path)?;
-    let region = hdv::locate_panel(&image, title)?.category_region;
-    let checkboxes = find_checkboxes(&image, region, title.bottom - title.top);
+) -> Result<CategoryPage> {
+    let panel = hdv::locate_panel(image, title)?;
+    let region = panel.category_region;
+    let checkboxes = find_checkboxes(image, region, title.bottom - title.top);
     if checkboxes.is_empty() {
         return Err(Error::Ocr("no category checkbox outlines were found".to_string()));
     }
 
-    let pgm = category_crop(&image, region)?;
-    let result = ocr::recognize_crop(program, language, &pgm).await?;
+    let pgm = category_crop(image, region)?;
+    let result = ocr::recognize(program, language, &pgm).await?;
     let categories = checkboxes
         .into_iter()
         .filter_map(|checkbox| {
-            let state = checkbox_state(&image, checkbox);
+            let state = checkbox_state(image, checkbox);
             label_for_checkbox(&result.words, region, checkbox, state)
         })
         .collect::<Vec<_>>();
     if categories.is_empty() {
         return Err(Error::Ocr("no labels matched the visible category checkboxes".to_string()));
     }
-    Ok(categories)
+    let scroll = panel.scrollbar.map(|bar| ScrollPosition {
+        offset: bar.thumb.top.saturating_sub(bar.track.top),
+        at_top: bar.at_top,
+        at_bottom: bar.at_bottom,
+    });
+    Ok(CategoryPage { categories, scroll, region })
 }
 
 /// Encodes the category crop as a contrast-stretched grayscale PGM.

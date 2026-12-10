@@ -1,63 +1,38 @@
 # scanner
 
-The hdv-scan binary is the read-only UI/OCR companion to hdv.
-
-- hdv observes game network traffic and records structured market data.
-- hdv-scan observes the visible game window and turns screenshots into text and screen coordinates.
-
-## Current scope
-
-Captures a Wayland screenshot with grim or reads an existing image, then runs Tesseract in TSV mode. Output contains recognised lines and word bounding boxes.
-
-It can query Niri to list connected outputs/windows, capture one output, or crop a visible window by its title/app ID. The Niri window crop uses the active workspace's exposed layout geometry; if Niri cannot provide a visible position (for example, an unusual floating layout), capture the output instead.
-
-It does not click, scroll, send input to Dofus, or buy/sell anything.
+`hdv-scan` discovers categories in the live Dofus HDV sidebar. It captures the
+selected Wayland output in memory, selects unchecked category boxes, and scrolls
+inside the sidebar.
 
 ## Requirements
 
-- Niri running for output/window discovery and targeted captures.
-- grim for live screenshot capture.
-- Tesseract with the French and English language data (fra and eng).
+- Niri with the Wayland virtual pointer protocol enabled.
+- `grim` for output capture.
+- Tesseract with the French and English language data (`fra` and `eng`).
 
 ## Usage
 
-Inspect connected monitors and their logical coordinates:
-    cargo run -p hdv-scan -- --list-outputs
+List the connected outputs:
 
-Find Dofus' app ID/title:
-    cargo run -p hdv-scan -- --list-windows
+    just scanner::scan --list-outputs
 
-Capture only one monitor (use the exact name from --list-outputs):
-    cargo run -p hdv-scan -- --capture --output DP-1 --json
+List the visible Niri window metadata:
 
-Save a screenshot for debugging:
-    just scanner::scan --capture --output DP-2 --save-image /tmp/hdv.png
+    just scanner::scan --list-windows
 
-Capture only the visible Dofus window (case-insensitive title/app_id match):
-    cargo run -p hdv-scan -- --capture --window dofus --json
+Open the HDV category panel on an unrotated output, then run:
 
-Locate the Hôtel de vente panel and category viewport in a PNG screenshot:
-    just scanner::scan --capture --window Ganymede --detect-hdv --json
-    just scanner::scan --image /tmp/hdv.png --detect-hdv --json
+    just scanner::scan --output DP-2 --json
 
-JSON reports `title_anchor`, `panel.bounds`, and `panel.category_region` in
-screenshot pixels. Right and bottom edges are exclusive. When a scrollbar is
-visible, `panel.scrollbar` includes the track and thumb bounds plus `at_top` and
-`at_bottom`. Targeted live captures also include the title's `logical_center`
-in Wayland desktop coordinates.
+The scanner seeks the top, then selects the visibly unchecked categories on
+each page before scrolling. It captures a fresh view after each click to
+verify that the checkbox is selected. Already-checked boxes and boxes with an
+uncertain state are left alone. Selections stay checked after the scan.
 
-List the categories visible in the screenshot:
-    just scanner::scan --capture --output DP-2 --list-categories --json
-    just scanner::scan --image /tmp/hdv.png --list-categories --json
+The JSON report lists the categories it saw in discovery order and gives the
+stop reason. `reached_bottom` requires a confirmed top and bottom and at least
+one category in common between consecutive pages. A stalled scrollbar or a
+page without overlap ends the scan with a partial report.
 
-Category JSON includes the label, label bounds, checkbox bounds, checkbox state,
-and mean OCR confidence. The bounds use screenshot pixels and `checked` is
-`null` when the screenshot does not establish a state.
-
-Keep the original whole-desktop capture and image workflows:
-    cargo run -p hdv-scan -- --capture --json
-    cargo run -p hdv-scan -- --image ./hdv-market.png --json
-
-Window matching must resolve to exactly one window; use --list-windows if a match is ambiguous. A window on an inactive workspace cannot be captured without changing workspaces, so switch to it first.
-
-The existing hdv sniffer remains the source of structured price/history packets. This scanner remains read-only.
+Category entries include the recognised name, label and checkbox bounds in
+screenshot pixels, checkbox state when readable, and mean OCR confidence.

@@ -1,6 +1,6 @@
 //! Locates the market title and panel in a screenshot.
 
-use std::{fs::File, io::BufReader, path::Path};
+use std::io::Cursor;
 
 use serde::Serialize;
 
@@ -235,11 +235,11 @@ pub(crate) struct Screenshot {
 
 impl Screenshot {
     /// Decodes a PNG capture, expanding palette and low-bit-depth images.
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
+    pub(crate) fn decode(png: &[u8]) -> Result<Self> {
+        let mut decoder = png::Decoder::new(Cursor::new(png));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let image_error = |error| {
-            Error::Input(format!("could not decode PNG {}: {error}", path.display()))
+            Error::Input(format!("could not decode live PNG capture: {error}"))
         };
         let mut reader = decoder.read_info().map_err(image_error)?;
         let size = reader
@@ -265,16 +265,15 @@ impl Screenshot {
         })
     }
 
+    /// Dimensions of the full output capture in physical pixels.
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Reads a pixel inside the screenshot.
     pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
         self.pixels[y as usize * self.width as usize + x as usize]
     }
-}
-
-/// Finds the HDV panel and category viewport in a PNG screenshot.
-pub(crate) fn detect_panel(path: &Path, title: TitleAnchor) -> Result<HdvPanel> {
-    let image = Screenshot::open(path)?;
-    locate_panel(&image, title)
 }
 
 /// Finds the panel using an already decoded screenshot.
@@ -413,10 +412,13 @@ fn find_scrollbar(
         .unwrap_or(column)
         + 1;
     let center = u32::midpoint(left, right - 1);
+    let mut sidebar_samples: Vec<_> = (top..bottom)
+        .map(|y| image.pixel(reference, y)[0])
+        .collect();
+    sidebar_samples.sort_unstable();
+    let thumb_threshold = sidebar_samples[sidebar_samples.len() / 2].saturating_add(35);
     let (thumb_top, thumb_bottom) = longest_run(top..bottom, 0, |y| {
-        let thumb = image.pixel(center, y);
-        let sidebar = image.pixel(reference, y);
-        thumb[0] >= sidebar[0].saturating_add(35)
+        image.pixel(center, y)[0] >= thumb_threshold
     })?;
     if thumb_bottom - thumb_top < unit / 2 {
         return None;
@@ -657,6 +659,9 @@ mod tests {
 
             for y in 90..94 {
                 image.pixels[y * 120 + 64] = [95, 98, 124];
+            }
+            for y in 39..43 {
+                image.pixels[y * 120 + 64] = [115, 118, 144];
             }
 
             let scrollbar = find_scrollbar(&image, region, 20, 16)

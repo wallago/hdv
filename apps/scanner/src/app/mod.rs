@@ -1,12 +1,10 @@
 //! Main application.
 
+use std::time::Duration;
+
 use crate::{args::Args, prelude::*, scan};
 
-/// Runs one screenshot/OCR pass.
-///
-/// # Errors
-///
-/// Returns an error if no input is selected or an external tool fails.
+/// Runs Niri discovery or scans the live HDV categories on a named output.
 #[allow(clippy::print_stdout)]
 pub(crate) async fn run(args: &Args) -> Result<()> {
     if args.list_outputs {
@@ -16,91 +14,98 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         return scan::capture::list_windows(&args.niri_tool).await;
     }
 
-    let (image, geometry) = if args.capture {
-        let destination = args.save_image.as_deref().unwrap_or(&args.screenshot);
-        let geometry = scan::capture::capture(
-            &args.capture_tool,
-            &args.niri_tool,
-            destination,
-            args.output.as_deref(),
-            args.window.as_deref(),
-        )
-        .await?;
-        (destination, geometry)
-    } else if let Some(image) = args.image.as_deref() {
-        (image, None)
-    } else {
-        return Err(Error::Input(
-            "choose --image <PATH>, --capture, --list-outputs, or --list-windows".to_string(),
-        ));
-    };
-
-    let result = scan::ocr::recognize(&args.ocr_tool, &args.language, image).await?;
-    if args.list_categories {
-        let title = scan::hdv::find_title(&result.words, &result.lines)?;
-        let categories =
-            scan::categories::recognize(image, title, &args.ocr_tool, &args.language).await?;
-        if args.json {
-            let output = serde_json::to_string_pretty(&categories)
-                .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
-            println!("{output}");
-        } else {
-            for category in categories {
-                println!("{}", category.name);
-            }
-        }
-        return Ok(());
-    }
-
-    if args.detect_hdv {
-        let title = scan::hdv::find_title(&result.words, &result.lines)?;
-        let panel = scan::hdv::detect_panel(image, title)?;
-        if args.json {
-            let logical_center = if let Some(geometry) = geometry {
-                let pixels = scan::capture::png_dimensions(image)?;
-                let center = (
-                    f64::midpoint(f64::from(title.left), f64::from(title.right)),
-                    f64::midpoint(f64::from(title.top), f64::from(title.bottom)),
-                );
-                geometry.logical_point(pixels, center)
-            } else {
-                None
-            };
-            let output = serde_json::to_string_pretty(&serde_json::json!({
-                "title_anchor": title,
-                "logical_center": logical_center.map(|(x, y)| serde_json::json!({ "x": x, "y": y })),
-                "panel": panel,
-            }))
-            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
-            println!("{output}");
-        } else {
-            println!(
-                "Hôtel de vente title bounds ({}, {}) to ({}, {})",
-                title.left, title.top, title.right, title.bottom
-            );
-            println!(
-                "HDV panel bounds ({}, {}) to ({}, {})",
-                panel.bounds.left, panel.bounds.top, panel.bounds.right, panel.bounds.bottom
-            );
-            println!(
-                "Category viewport bounds ({}, {}) to ({}, {})",
-                panel.category_region.left,
-                panel.category_region.top,
-                panel.category_region.right,
-                panel.category_region.bottom
-            );
-        }
-        return Ok(());
-    }
+    let output = args.output.as_deref().ok_or_else(|| {
+        Error::Input("choose --output <NAME>, --list-outputs, or --list-windows".to_string())
+    })?;
+    let mut interface = LiveCategoryInterface { args, output, target: None, click_index: 0 };
+    let report = scan::traversal::scan(&mut interface).await?;
 
     if args.json {
-        let output = serde_json::to_string_pretty(&result)
+        let output = serde_json::to_string_pretty(&report)
             .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
         println!("{output}");
     } else {
-        for line in result.lines {
-            println!("{}", line.text);
+        for category in report.categories {
+            println!("{}", category.name);
         }
+        let stop = serde_json::to_value(report.stop)
+            .map_err(|error| Error::Ocr(format!("could not encode stop reason: {error}")))?;
+        println!("Category scan ended ({})", stop.as_str().unwrap_or_default());
     }
     Ok(())
+}
+
+/// Captures and scrolls the HDV sidebar on one live Wayland output.
+struct LiveCategoryInterface<'a> {
+    /// Scanner commands and OCR language.
+    args: &'a Args,
+    /// Wayland connector name.
+    output: &'a str,
+    /// Validated scroll target from the latest observation.
+    target: Option<scan::pointer::Target>,
+    /// Next position in the four-point checkbox click cycle.
+    click_index: u8,
+}
+
+impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
+    async fn observe(&mut self) -> Result<scan::categories::CategoryPage> {
+        self.target = None;
+        let png = scan::capture::capture_output(&self.args.capture_tool, self.output).await?;
+        let image = scan::hdv::Screenshot::decode(&png)?;
+        let result = scan::ocr::recognize(&self.args.ocr_tool, &self.args.language, &png).await?;
+        let title = scan::hdv::find_title(&result.words, &result.lines)?;
+        let page = scan::categories::recognize(
+            &image,
+            title,
+            &self.args.ocr_tool,
+            &self.args.language,
+        )
+        .await?;
+        let region = page.region;
+        let inset = ((region.right - region.left) / 10).max(1);
+        self.target = Some(scan::pointer::Target {
+            point: (region.right - inset, u32::midpoint(region.top, region.bottom)),
+            pixels: image.dimensions(),
+        });
+        Ok(page)
+    }
+
+    async fn scroll(&mut self, direction: scan::pointer::Direction) -> Result<()> {
+        let target = self.target.take().ok_or_else(|| {
+            Error::Input("live scrolling requires a fresh HDV observation".to_string())
+        })?;
+        let output = self.output.to_string();
+        tokio::task::spawn_blocking(move || scan::pointer::scroll(&output, target, direction))
+            .await
+            .map_err(|error| Error::Input(format!("Wayland scroll task failed: {error}")))??;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok(())
+    }
+
+    async fn click(&mut self, checkbox: scan::hdv::Rect) -> Result<()> {
+        let frame = self.target.take().ok_or_else(|| {
+            Error::Input("checkbox selection requires a fresh HDV observation".to_string())
+        })?;
+        let x = u32::midpoint(checkbox.left, checkbox.right);
+        let y = u32::midpoint(checkbox.top, checkbox.bottom);
+        let dx = (checkbox.right - checkbox.left) / 8;
+        let dy = (checkbox.bottom - checkbox.top) / 8;
+        let point = match self.click_index {
+            0 => (x - dx, y - dy),
+            1 => (x + dx, y - dy),
+            2 => (x + dx, y + dy),
+            _ => (x - dx, y + dy),
+        };
+        self.click_index = (self.click_index + 1) % 4;
+        let target = scan::pointer::Target {
+            point,
+            pixels: frame.pixels,
+        };
+        let output = self.output.to_string();
+        tokio::task::spawn_blocking(move || scan::pointer::click(&output, target))
+            .await
+            .map_err(|error| Error::Input(format!("Wayland click task failed: {error}")))??;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok(())
+    }
 }

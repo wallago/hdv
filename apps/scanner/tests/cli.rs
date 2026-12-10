@@ -18,11 +18,11 @@ fn version_names_the_binary() -> std::io::Result<()> {
 }
 
 #[test]
-fn help_lists_the_scan_inputs() -> std::io::Result<()> {
+fn help_lists_the_live_output_option() -> std::io::Result<()> {
     let output = run(&["--help"])?;
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for flag in ["--image", "--capture", "--screenshot", "--ocr-tool", "--json"] {
+    for flag in ["--output", "--list-outputs", "--ocr-tool", "--json"] {
         assert!(stdout.contains(flag), "{flag} missing from:\n{stdout}");
     }
     Ok(())
@@ -32,25 +32,19 @@ fn help_lists_the_scan_inputs() -> std::io::Result<()> {
 fn missing_input_exits_with_error() -> std::io::Result<()> {
     let output = run(&[])?;
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--image"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--output"));
     Ok(())
 }
 
 #[test]
-fn save_image_requires_capture() -> std::io::Result<()> {
-    let output = run(&["--save-image", "market.png"])?;
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--capture"));
-    Ok(())
-}
-
-#[test]
-fn detect_hdv_requires_an_image_or_capture() -> std::io::Result<()> {
-    let output = run(&["--detect-hdv"])?;
-    assert_eq!(output.status.code(), Some(2));
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--image"));
-    assert!(stderr.contains("--capture"));
+fn rejects_removed_static_scan_flags() -> std::io::Result<()> {
+    for args in [
+        &["--image", "market.png"][..],
+        &["--capture"][..],
+        &["--scan-categories", "--dry-run"][..],
+    ] {
+        let output = run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
     Ok(())
 }
