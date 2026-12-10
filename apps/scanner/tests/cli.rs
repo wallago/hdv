@@ -35,3 +35,11 @@ fn missing_input_exits_with_error() -> std::io::Result<()> {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--image"));
     Ok(())
 }
+
+#[test]
+fn save_image_requires_capture() -> std::io::Result<()> {
+    let output = run(&["--save-image", "market.png"])?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--capture"));
+    Ok(())
+}

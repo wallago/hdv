@@ -30,6 +30,9 @@ Find Dofus' app ID/title:
 Capture only one monitor (use the exact name from --list-outputs):
     cargo run -p hdv-scan -- --capture --output DP-1 --json
 
+Save a screenshot for debugging:
+    just scanner::scan --capture --output DP-2 --save-image /tmp/hdv.png
+
 Capture only the visible Dofus window (case-insensitive title/app_id match):
     cargo run -p hdv-scan -- --capture --window dofus --json
 

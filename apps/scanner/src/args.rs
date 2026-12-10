@@ -41,6 +41,9 @@ pub struct Args {
     /// Destination for a screenshot captured with --capture.
     #[arg(long, value_name = "PATH", default_value = "hdv-scan.png")]
     pub screenshot: PathBuf,
+    /// Save the captured screenshot to this path.
+    #[arg(long, value_name = "PATH", requires = "capture", conflicts_with = "screenshot")]
+    pub save_image: Option<PathBuf>,
     /// Executable used to capture a Wayland screenshot.
     #[arg(long, default_value = "grim")]
     pub capture_tool: String,

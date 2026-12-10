@@ -17,15 +17,16 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     }
 
     let image = if args.capture {
+        let destination = args.save_image.as_deref().unwrap_or(&args.screenshot);
         scan::capture::capture(
             &args.capture_tool,
             &args.niri_tool,
-            &args.screenshot,
+            destination,
             args.output.as_deref(),
             args.window.as_deref(),
         )
         .await?;
-        args.screenshot.as_path()
+        destination
     } else if let Some(image) = args.image.as_deref() {
         image
     } else {
