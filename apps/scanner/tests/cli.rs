@@ -43,3 +43,14 @@ fn save_image_requires_capture() -> std::io::Result<()> {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--capture"));
     Ok(())
 }
+
+#[test]
+fn detect_hdv_requires_an_image_or_capture() -> std::io::Result<()> {
+    let output = run(&["--detect-hdv"])?;
+    assert_eq!(output.status.code(), Some(2));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--image"));
+    assert!(stderr.contains("--capture"));
+    Ok(())
+}

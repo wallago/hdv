@@ -36,6 +36,23 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     };
 
     let result = scan::ocr::recognize(&args.ocr_tool, &args.language, image).await?;
+    if args.detect_hdv {
+        let title = scan::hdv::find_title(&result.words)?;
+        if args.json {
+            let output = serde_json::to_string_pretty(&serde_json::json!({
+                "title_anchor": title,
+            }))
+            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
+            println!("{output}");
+        } else {
+            println!(
+                "Hôtel de vente title bounds ({}, {}) to ({}, {})",
+                title.left, title.top, title.right, title.bottom
+            );
+        }
+        return Ok(());
+    }
+
     if args.json {
         let output = serde_json::to_string_pretty(&result)
             .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;

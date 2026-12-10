@@ -21,10 +21,16 @@ pub struct Args {
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
     /// Read an existing screenshot instead of capturing the desktop.
-    #[arg(short, long, value_name = "IMAGE", conflicts_with = "capture")]
+    #[arg(
+        short,
+        long,
+        value_name = "IMAGE",
+        conflicts_with = "capture",
+        group = "scan_input"
+    )]
     pub image: Option<PathBuf>,
     /// Capture the desktop with `grim` before running OCR.
-    #[arg(long)]
+    #[arg(long, group = "scan_input")]
     pub capture: bool,
     /// Capture only the named output (for example DP-1 or HDMI-A-1).
     #[arg(long, value_name = "OUTPUT", requires = "capture", conflicts_with = "window")]
@@ -38,6 +44,13 @@ pub struct Args {
     /// List Niri windows with their IDs, titles, and app IDs.
     #[arg(long, conflicts_with_all = ["capture", "image", "list_outputs"])]
     pub list_windows: bool,
+    /// Locate the Hôtel de vente title in a capture or existing screenshot.
+    #[arg(
+        long,
+        requires = "scan_input",
+        conflicts_with_all = ["list_outputs", "list_windows"]
+    )]
+    pub detect_hdv: bool,
     /// Destination for a screenshot captured with --capture.
     #[arg(long, value_name = "PATH", default_value = "hdv-scan.png")]
     pub screenshot: PathBuf,

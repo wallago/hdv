@@ -1,12 +1,14 @@
 //! Locates the market title in full-image OCR.
 
-use crate::{
-    prelude::*,
-    scan::types::OcrWord,
-};
+use serde::Serialize;
+
+use crate::{prelude::*, scan::types::OcrWord};
+
+/// Normalized market title with spaces removed.
+const TITLE: &str = "hoteldevente";
 
 /// Raw screenshot coordinates of the market title.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct TitleAnchor {
     /// Left edge in screenshot pixels.
     pub left: u32,
@@ -86,7 +88,7 @@ pub(crate) fn find_title(words: &[OcrWord]) -> Result<TitleAnchor> {
             following.push(next);
             right = next.left.saturating_add(next.width);
             record_match(first, &following, &text, &mut exact, &mut approximate);
-            if text.chars().count() > "hoteldev ente".replace(' ', "").len() {
+            if text.chars().count() > TITLE.len() {
                 break;
             }
         }
@@ -121,10 +123,9 @@ fn record_match(
     exact: &mut Vec<TitleAnchor>,
     approximate: &mut Vec<TitleAnchor>,
 ) {
-    const TITLE: &str = "hoteldev ente";
-    let target: Vec<_> = TITLE.chars().filter(|character| !character.is_whitespace()).collect();
+    let target: Vec<_> = TITLE.chars().collect();
     let candidate: Vec<_> = text.chars().collect();
-    let matches = if candidate == target {
+    let matches = if text == TITLE {
         exact
     } else if within_one_edit(&candidate, &target) {
         approximate

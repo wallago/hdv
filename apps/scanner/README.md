@@ -36,6 +36,10 @@ Save a screenshot for debugging:
 Capture only the visible Dofus window (case-insensitive title/app_id match):
     cargo run -p hdv-scan -- --capture --window dofus --json
 
+Locate the Hôtel de vente title and report its screenshot coordinates:
+    just scanner::scan --capture --window Ganymede --detect-hdv --json
+    just scanner::scan --image /tmp/hdv.png --detect-hdv --json
+
 Keep the original whole-desktop capture and image workflows:
     cargo run -p hdv-scan -- --capture --json
     cargo run -p hdv-scan -- --image ./hdv-market.png --json
