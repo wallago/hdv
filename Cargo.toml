@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members  = ["apps/sniffer"]
+members  = ["apps/sniffer", "apps/scanner"]
 
 [profile.dev]
 opt-level = 0
