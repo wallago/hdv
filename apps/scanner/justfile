@@ -1,0 +1,18 @@
+# Run the scanner on an existing screenshot.
+[group('dev')]
+scan *ARGS:
+    cargo run -p hdv-scan -- {{ ARGS }}
+
+# Build the standalone binary.
+[group('dev')]
+build:
+    cargo build -p hdv-scan
+
+# Run every check for this binary.
+[group('ci')]
+ci:
+    cargo fmt --check
+    taplo fmt --check --diff
+    cargo clippy -p hdv-scan --all-targets -- -D warnings
+    cargo test -p hdv-scan
+    RUSTDOCFLAGS=-Dwarnings cargo doc -p hdv-scan --no-deps

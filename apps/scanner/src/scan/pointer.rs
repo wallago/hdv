@@ -1,0 +1,197 @@
+//! Wayland pointer movement, scrolling, and checkbox clicks.
+
+use std::{collections::HashMap, fmt::Display, io::ErrorKind, process::Command, thread, time::Duration};
+
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, WEnum,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_output, wl_pointer, wl_registry},
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+
+use crate::prelude::*;
+
+/// Positions and dimensions from the same full-output screenshot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Target {
+    /// Point inside the category panel.
+    pub point: (u32, u32),
+    /// Physical pixel dimensions of the captured output.
+    pub pixels: (u32, u32),
+}
+
+/// The direction of one vertical wheel step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Direction {
+    /// Move toward the start of the list.
+    Up,
+    /// Move toward the end of the list.
+    Down,
+}
+
+/// Moves the pointer to the category panel and sends twelve wheel notches.
+pub(crate) fn scroll(output_name: &str, target: Target, direction: Direction) -> Result<()> {
+    let steps = match direction {
+        Direction::Up => -12,
+        Direction::Down => 12,
+    };
+    move_pointer(output_name, target, Some(steps))
+}
+
+/// Moves the pointer to the results pane and sends eight downward wheel notches.
+pub(crate) fn scroll_results(output_name: &str, target: Target) -> Result<()> {
+    move_pointer(output_name, target, Some(8))
+}
+
+/// Moves to the checkbox and uses the seat pointer to left-click it.
+pub(crate) fn click(output_name: &str, target: Target, settle_ms: u64) -> Result<()> {
+    tracing::debug!(
+        output = output_name,
+        point = ?target.point,
+        screenshot_size = ?target.pixels,
+        "Moving pointer to category checkbox"
+    );
+    move_pointer(output_name, target, None)?;
+    tracing::debug!(wait_ms = settle_ms, "Wayland pointer move acknowledged");
+    if settle_ms != 0 {
+        thread::sleep(Duration::from_millis(settle_ms));
+    }
+    tracing::debug!("Running wlrctl pointer click left");
+    let result = Command::new("wlrctl")
+        .args(["pointer", "click", "left"])
+        .output()
+        .map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                Error::Input("checkbox selection requires wlrctl on PATH".to_string())
+            } else {
+                Error::Io(error)
+            }
+        })?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    tracing::debug!(
+        status = %result.status,
+        stderr = %stderr.trim(),
+        "wlrctl finished"
+    );
+    if !result.status.success() {
+        return Err(Error::Command {
+            program: "wlrctl".to_string(),
+            status: result.status.to_string(),
+            stderr: stderr.trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Moves on the named Wayland output and optionally sends a wheel event.
+fn move_pointer(output_name: &str, target: Target, steps: Option<i32>) -> Result<()> {
+    let (x, y) = target.point;
+    let (width, height) = target.pixels;
+    if x >= width || y >= height {
+        return Err(Error::Input("category pointer target is outside the screenshot".to_string()));
+    }
+
+    let connection = Connection::connect_to_env().map_err(wayland_error)?;
+    let (globals, mut queue) = registry_queue_init::<RegistryState>(&connection)
+        .map_err(wayland_error)?;
+    let handle = queue.handle();
+    let manager: ZwlrVirtualPointerManagerV1 =
+        globals.bind(&handle, 2..=2, ()).map_err(wayland_error)?;
+    let outputs = globals.contents().with_list(|list| {
+        list.iter()
+            .filter(|global| global.interface == "wl_output" && global.version >= 4)
+            .map(|global| {
+                let output: wl_output::WlOutput =
+                    globals.registry().bind(global.name, 4, &handle, global.name);
+                (global.name, output)
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut state = RegistryState::default();
+    queue.roundtrip(&mut state).map_err(wayland_error)?;
+    let (id, output) = outputs.iter().find(|(id, _)| {
+        state.outputs.get(id).is_some_and(|info| info.name.as_deref() == Some(output_name))
+    }).ok_or_else(|| Error::Input(format!("Wayland output '{output_name}' is unavailable")))?;
+    if !state.outputs.get(id).is_some_and(|info| info.normal_transform) {
+        return Err(Error::Input(format!(
+            "auto-scroll requires an unrotated, unmirrored output ('{output_name}')"
+        )));
+    }
+
+    let pointer = manager.create_virtual_pointer_with_output(None, Some(output), &handle, ());
+    pointer.motion_absolute(0, x, y, width, height);
+    pointer.frame();
+
+    if let Some(steps) = steps {
+        pointer.axis_source(wl_pointer::AxisSource::Wheel);
+        pointer.axis_discrete(
+            0,
+            wl_pointer::Axis::VerticalScroll,
+            f64::from(steps) * 15.0,
+            steps,
+        );
+        pointer.frame();
+    }
+    queue.roundtrip(&mut state).map_err(wayland_error)?;
+    pointer.destroy();
+    Ok(())
+}
+
+/// Metadata needed to match a Wayland output to its Niri connector name.
+#[derive(Default)]
+struct OutputState {
+    /// Connector name reported by `wl_output`.
+    name: Option<String>,
+    /// Whether screenshot axes match the untransformed output axes.
+    normal_transform: bool,
+}
+
+/// Output metadata collected during registry setup.
+#[derive(Default)]
+struct RegistryState {
+    /// Metadata keyed by the registry's output identifier.
+    outputs: HashMap<u32, OutputState>,
+}
+
+impl Dispatch<wl_output::WlOutput, u32> for RegistryState {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let output = state.outputs.entry(*id).or_default();
+        match event {
+            wl_output::Event::Name { name } => output.name = Some(name),
+            wl_output::Event::Geometry { transform, .. } => {
+                output.normal_transform = transform == WEnum::Value(wl_output::Transform::Normal);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for RegistryState {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(RegistryState: ignore ZwlrVirtualPointerManagerV1);
+wayland_client::delegate_noop!(RegistryState: ignore ZwlrVirtualPointerV1);
+
+/// Adds the operation to Wayland errors surfaced by the scanner.
+fn wayland_error(error: impl Display) -> Error {
+    Error::Input(format!("Wayland auto-scroll failed: {error}"))
+}

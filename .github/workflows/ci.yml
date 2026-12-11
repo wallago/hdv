@@ -35,6 +35,7 @@ jobs:
           - workflows
           - web::ci
           - sniffer::ci
+          - scanner::ci
     steps:
       - name: Checkout the repository
         uses: actions/checkout@v7

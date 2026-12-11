@@ -10,6 +10,7 @@ import 'just/github.just'
 import 'just/release.just'
 mod web 'apps/web'
 mod sniffer 'apps/sniffer'
+mod scanner 'apps/scanner'
 
 # List all commands
 default:
@@ -28,3 +29,4 @@ ci:
     @just workflows
     @just web::ci
     @just sniffer::ci
+    @just scanner::ci
