@@ -26,6 +26,26 @@ pub(crate) struct ItemRow {
     pub chart_visited: bool,
 }
 
+/// Captures the results column containing item icons and names.
+pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
+    let width = region.right - region.left;
+    image.grayscale_crop(Rect {
+        left: region.left + width / 16,
+        right: region.left + width / 2,
+        ..region
+    })
+}
+
+impl ItemRow {
+    /// Identifies a visited item independently of its position on the page.
+    pub(crate) fn visit_key(&self) -> (String, String) {
+        let key = |text: &str| normalize(text).chars()
+            .filter(|character| character.is_alphanumeric())
+            .collect();
+        (key(&self.name), key(&self.category))
+    }
+}
+
 /// Detects result cards and reads the text column in each card.
 pub(crate) async fn recognize(
     image: &Screenshot,
@@ -40,9 +60,28 @@ pub(crate) async fn recognize(
     }
     let crop = image.grayscale_crop(region)?;
     let result = ocr::recognize(program, language, &crop).await?;
-    let items = rows.into_iter()
-        .filter_map(|row| item_from_lines(&result.lines, region, row))
-        .collect::<Vec<_>>();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some(item) = item_from_lines(&result.lines, region, row) {
+            items.push(item);
+            continue;
+        }
+
+        let width = row.right - row.left;
+        let text_region = Rect {
+            left: row.left + width / 9,
+            right: row.left + width / 2,
+            ..row
+        };
+        tracing::debug!(?row, "Retrying item OCR on the card text column");
+        let crop = image.grayscale_crop(text_region)?;
+        let result = ocr::recognize(program, language, &crop).await?;
+        if let Some(item) = item_from_lines(&result.lines, text_region, row) {
+            items.push(item);
+        } else {
+            tracing::debug!(?row, "Item name or category unreadable after retry");
+        }
+    }
     if items.is_empty() {
         return Err(Error::Ocr("no item names matched the visible HDV result cards".to_string()));
     }
@@ -71,6 +110,11 @@ fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
         {
             rows.push(Rect { top, bottom: y, ..region });
         }
+    }
+    let mut heights: Vec<_> = rows.iter().map(|row| row.bottom - row.top).collect();
+    heights.sort_unstable();
+    if let Some(&height) = heights.get(heights.len() / 2) {
+        rows.retain(|row| (row.bottom - row.top).abs_diff(height) <= (height / 10).max(2));
     }
     rows
 }
@@ -179,9 +223,13 @@ fn price_label(lines: &[OcrLine], crop: Rect) -> Option<Rect> {
             let label = label.trim_end_matches(|character: char| !character.is_alphanumeric());
             let label_end = match label {
                 "prixmoyen" => index,
+                label if label.starts_with("prixmoyen:") => index,
                 "prix" => {
                     let Some(_) = line.words.get(index + 1)
-                        .filter(|word| normalize(&word.text) == "moyen")
+                        .filter(|word| {
+                            let text = normalize(&word.text);
+                            text == "moyen" || text.starts_with("moyen:")
+                        })
                     else {
                         continue;
                     };
@@ -219,12 +267,46 @@ fn has_chart_axes(x: u32, y: u32, span: u32, bright: impl Fn(u32, u32) -> bool) 
         })
 }
 
+/// Title pixels and close position from a confirmed market chart.
+pub(crate) struct CachedChart {
+    title: Rect,
+    title_pixels: Vec<u8>,
+    dimensions: (u32, u32),
+    close: (u32, u32),
+}
+
+impl CachedChart {
+    /// Checks the saved title and close glyph on a fresh capture.
+    fn matches(&self, image: &Screenshot) -> Result<bool> {
+        if self.dimensions != image.dimensions() {
+            return Ok(false);
+        }
+        let current = image.masked_title_crop(self.title)?;
+        let ink = self.title_pixels.iter().filter(|&&pixel| pixel == 0).count();
+        let changed = self.title_pixels.iter().zip(&current)
+            .filter(|(before, after)| before != after)
+            .count();
+        let arm = ((self.title.bottom - self.title.top) / 3).clamp(3, 8);
+        let (x, y) = self.close;
+        Ok(ink > 0 && changed <= ink / 4
+            && cross_score(x, y, arm, |x, y| luminance(image.pixel(x, y)) >= 130) >= 3 * arm)
+    }
+}
+
 /// Confirms the chart window and returns the center of its close glyph.
 pub(crate) async fn chart_close(
     image: &Screenshot,
     program: &str,
     language: &str,
+    cache: &mut Option<CachedChart>,
 ) -> Result<(u32, u32)> {
+    if let Some(saved) = cache.as_ref()
+        && saved.matches(image)?
+    {
+        tracing::debug!("Reusing the confirmed market chart close position");
+        return Ok(saved.close);
+    }
+
     let mask = image.title_mask()?;
     let result = ocr::recognize(program, language, &mask).await?;
     let title = chart_title(&result.lines)
@@ -255,8 +337,15 @@ pub(crate) async fn chart_close(
             }
         }
     }
-    best.map(|(_, _, x, y)| (x, y))
-        .ok_or_else(|| Error::Ocr("could not locate the market chart close button".to_string()))
+    let close = best.map(|(_, _, x, y)| (x, y))
+        .ok_or_else(|| Error::Ocr("could not locate the market chart close button".to_string()))?;
+    *cache = Some(CachedChart {
+        title,
+        title_pixels: image.masked_title_crop(title)?,
+        dimensions: image.dimensions(),
+        close,
+    });
+    Ok(close)
 }
 
 /// Locates the chart title from the OCR result for the masked screenshot.
@@ -293,6 +382,20 @@ fn cross_score(x: u32, y: u32, arm: u32, bright: impl Fn(u32, u32) -> bool) -> u
 mod tests {
     use super::*;
     use crate::scan::types::OcrWord;
+
+    #[test]
+    fn matches_visited_items_across_ocr_spacing_and_accents() {
+        let row = |name: &str| ItemRow {
+            name: name.to_string(),
+            category: "Fruit".to_string(),
+            bounds: Rect { left: 0, top: 0, right: 1, bottom: 1 },
+            chart_button: None,
+            chart_visited: false,
+        };
+        assert_eq!(row("Riz Cola").visit_key(), row("RizCola").visit_key());
+        assert_eq!(row("Blé d’Or").visit_key(), row("ble d'or").visit_key());
+        assert_ne!(row("Blé").visit_key(), row("Citron").visit_key());
+    }
 
     #[test]
     fn distinguishes_a_chart_glyph_from_bare_axes() {
@@ -343,6 +446,17 @@ mod tests {
             price_label(&lines, crop),
             Some(Rect { left: 110, top: 220, right: 140, bottom: 230 })
         );
+    }
+
+    #[test]
+    fn recognizes_a_price_label_with_an_attached_amount() {
+        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let fused = line("Prixmoyen:2164", 20, 40);
+        let mut split = line("Prix", 20, 40);
+        split.words.extend(line("moyen:2164", 80, 40).words);
+
+        assert_eq!(price_label(&[fused], crop).map(|price| price.right), Some(140));
+        assert_eq!(price_label(&[split], crop).map(|price| price.right), Some(170));
     }
 
     #[test]

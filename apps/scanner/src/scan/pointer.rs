@@ -34,7 +34,16 @@ pub(crate) enum Direction {
 
 /// Moves the pointer to the category panel and sends twelve wheel notches.
 pub(crate) fn scroll(output_name: &str, target: Target, direction: Direction) -> Result<()> {
-    move_pointer(output_name, target, Some(direction))
+    let steps = match direction {
+        Direction::Up => -12,
+        Direction::Down => 12,
+    };
+    move_pointer(output_name, target, Some(steps))
+}
+
+/// Moves the pointer to the results pane and sends eight downward wheel notches.
+pub(crate) fn scroll_results(output_name: &str, target: Target) -> Result<()> {
+    move_pointer(output_name, target, Some(8))
 }
 
 /// Moves to the checkbox and uses the seat pointer to left-click it.
@@ -78,7 +87,7 @@ pub(crate) fn click(output_name: &str, target: Target, settle_ms: u64) -> Result
 }
 
 /// Moves on the named Wayland output and optionally sends a wheel event.
-fn move_pointer(output_name: &str, target: Target, direction: Option<Direction>) -> Result<()> {
+fn move_pointer(output_name: &str, target: Target, steps: Option<i32>) -> Result<()> {
     let (x, y) = target.point;
     let (width, height) = target.pixels;
     if x >= width || y >= height {
@@ -116,11 +125,7 @@ fn move_pointer(output_name: &str, target: Target, direction: Option<Direction>)
     pointer.motion_absolute(0, x, y, width, height);
     pointer.frame();
 
-    if let Some(direction) = direction {
-        let steps = match direction {
-            Direction::Up => -12,
-            Direction::Down => 12,
-        };
+    if let Some(steps) = steps {
         pointer.axis_source(wl_pointer::AxisSource::Wheel);
         pointer.axis_discrete(
             0,

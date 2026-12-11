@@ -1,6 +1,6 @@
 //! Main application.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use crate::{args::Args, prelude::*, scan};
 
@@ -44,20 +44,13 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Visits the visible items and opens their charts when available.
+/// Visits the items in the results pane and opens their charts when available.
 #[allow(clippy::print_stdout)]
 async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()> {
     let args = interface.args;
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
-    let image = scan::hdv::Screenshot::decode(&png)?;
+    let mut image = scan::hdv::Screenshot::decode(&png)?;
     let panel = interface.locate_initial_panel(&image, &png).await?;
-    let mut items = scan::items::recognize(
-        &image,
-        panel.results,
-        panel.title.bottom - panel.title.top,
-        &args.ocr_tool,
-        &args.language,
-    ).await?;
     let title = panel.title;
     let title_target = scan::pointer::Target {
         point: (
@@ -73,36 +66,76 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
         .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
     tokio::time::sleep(Duration::from_millis(250)).await;
 
-    for item in &mut items {
-        let row = item.bounds;
-        let target = scan::pointer::Target {
-            point: (
-                row.left + (row.right - row.left) / 5,
-                u32::midpoint(row.top, row.bottom),
-            ),
-            pixels: image.dimensions(),
-        };
-        let output = interface.output.to_string();
-        tracing::debug!(item = %item.name, point = ?target.point, "Opening item details");
-        tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
-            .await
-            .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
-        let current = scan::hdv::Screenshot::decode(&png)?;
-        panel.observe(&current)?;
-        item.chart_button = scan::items::chart_button(
-            &current,
-            panel.region,
-            panel.results,
-            panel.title,
-            &args.ocr_tool,
-            &args.language,
-        ).await?;
-        if let Some(point) = item.chart_button {
-            visit_item_chart(interface, &panel, point, current.dimensions()).await?;
-            item.chart_visited = true;
+    let unit = title.bottom - title.top;
+    let region = panel.results;
+    let wheel_target = scan::pointer::Target {
+        point: (u32::midpoint(region.left, region.right), u32::midpoint(region.top, region.bottom)),
+        pixels: image.dimensions(),
+    };
+    let mut at_top = false;
+    for _ in 0..256 {
+        let (next, moved) = advance_item_results(interface, &panel, &wheel_target, &image, true).await?;
+        image = next;
+        if !moved {
+            at_top = true;
+            break;
         }
+    }
+    if !at_top {
+        return Err(Error::Input("could not rewind the item results to the top".to_string()));
+    }
+
+    let mut items = Vec::new();
+    let mut visited = HashSet::new();
+    let mut complete = false;
+    let mut chart_cache = None;
+    for _ in 0..10_000 {
+        let page = scan::items::recognize(
+            &image, region, unit, &args.ocr_tool, &args.language,
+        ).await?;
+        let visible_names = page.iter().map(|item| {
+            let mark = if visited.contains(&item.visit_key()) { 'x' } else { ' ' };
+            format!("[{mark}] {}", item.name)
+        }).collect::<Vec<_>>().join("\n");
+        tracing::info!("New item page\n{visible_names}");
+        let first_visit = items.len();
+        for mut item in page {
+            let key = item.visit_key();
+            if visited.contains(&key) {
+                continue;
+            }
+            visit_item(interface, &panel, &mut item, image.dimensions(), &mut chart_cache).await?;
+            tracing::debug!(
+                item = %item.name,
+                category = %item.category,
+                visit_key = ?key,
+                chart_visited = item.chart_visited,
+                "Finished item visit"
+            );
+            visited.insert(key);
+            items.push(item);
+        }
+
+        let checked_names = items[first_visit..].iter()
+            .map(|item| format!("[x] {}", item.name))
+            .collect::<Vec<_>>().join("\n");
+        if checked_names.is_empty() {
+            tracing::info!("Scrolling after a page with no new visits");
+        } else {
+            tracing::info!("Item visits completed before scrolling\n{checked_names}");
+        }
+        let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+        let before = scan::hdv::Screenshot::decode(&png)?;
+        panel.observe(&before)?;
+        let (next, moved) = advance_item_results(interface, &panel, &wheel_target, &before, false).await?;
+        image = next;
+        if !moved {
+            complete = true;
+            break;
+        }
+    }
+    if !complete {
+        return Err(Error::Input("item scan reached its page limit before the bottom".to_string()));
     }
     if args.json {
         let output = serde_json::to_string_pretty(&items)
@@ -117,19 +150,112 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     Ok(())
 }
 
+/// Tries twice to move the results, comparing only the item column.
+async fn advance_item_results(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    target: &scan::pointer::Target,
+    before: &scan::hdv::Screenshot,
+    rewind: bool,
+) -> Result<(scan::hdv::Screenshot, bool)> {
+    let saved = scan::items::page_pixels(before, panel.results)?;
+    let direction = if rewind { "up" } else { "down" };
+    for attempt in 1..=2 {
+        let next = scroll_item_results(interface, panel, target, rewind).await?;
+        let pixels = scan::items::page_pixels(&next, panel.results)?;
+        let changed = saved.iter().zip(&pixels)
+            .filter(|&(&before, &after)| (before >= 160) != (after >= 160))
+            .count();
+        let moved = changed > (saved.len() / 500).max(1);
+        tracing::debug!(direction, attempt, changed, moved, "Checked item scroll");
+        if moved || attempt == 2 {
+            return Ok((next, moved));
+        }
+    }
+    unreachable!("the second scroll attempt always returns")
+}
+
+/// Scrolls over the results and validates the fresh capture.
+async fn scroll_item_results(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    target: &scan::pointer::Target,
+    rewind: bool,
+) -> Result<scan::hdv::Screenshot> {
+    let output = interface.output.to_string();
+    let target = scan::pointer::Target { point: target.point, pixels: target.pixels };
+    tokio::task::spawn_blocking(move || {
+        if rewind {
+            scan::pointer::scroll(&output, target, scan::pointer::Direction::Up)
+        } else {
+            scan::pointer::scroll_results(&output, target)
+        }
+    })
+    .await
+    .map_err(|error| Error::Input(format!("Wayland results scroll failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let png = scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
+    let image = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&image)?;
+    Ok(image)
+}
+
+/// Opens one item and visits its chart when available.
+async fn visit_item(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    item: &mut scan::items::ItemRow,
+    pixels: (u32, u32),
+    chart_cache: &mut Option<scan::items::CachedChart>,
+) -> Result<()> {
+    let args = interface.args;
+    let row = item.bounds;
+    let target = scan::pointer::Target {
+        point: (
+            row.left + (row.right - row.left) / 5,
+            u32::midpoint(row.top, row.bottom),
+        ),
+        pixels,
+    };
+    let output = interface.output.to_string();
+    tracing::info!("Open item: {}", item.name);
+    tracing::debug!(point = ?target.point, "Item click target");
+    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
+        .await
+        .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let current = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&current)?;
+    item.chart_button = scan::items::chart_button(
+        &current,
+        panel.region,
+        panel.results,
+        panel.title,
+        &args.ocr_tool,
+        &args.language,
+    ).await?;
+    if let Some(point) = item.chart_button {
+        visit_item_chart(interface, panel, point, current.dimensions(), chart_cache).await?;
+        item.chart_visited = true;
+    }
+    Ok(())
+}
+
 /// Visits one chart and confirms HDV is visible again before the next item.
 async fn visit_item_chart(
     interface: &LiveCategoryInterface<'_>,
     panel: &scan::hdv::CachedPanel,
     point: (u32, u32),
     pixels: (u32, u32),
+    chart_cache: &mut Option<scan::items::CachedChart>,
 ) -> Result<()> {
     click_chart_target(interface.output, point, pixels).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let args = interface.args;
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let chart = scan::hdv::Screenshot::decode(&png)?;
-    let close = scan::items::chart_close(&chart, &args.ocr_tool, &args.language).await?;
+    let close = scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache).await?;
     click_chart_target(interface.output, close, chart.dimensions()).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
