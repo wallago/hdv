@@ -20,12 +20,23 @@ pub struct Args {
     /// Path to the application config file (TOML).
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Scan the live HDV category panel on the named Wayland output.
-    #[arg(long, value_name = "OUTPUT", conflicts_with_all = ["list_outputs", "list_windows"])]
+    /// Named Wayland output for the selected scan mode.
+    #[arg(
+        long,
+        value_name = "OUTPUT",
+        requires = "scan_mode",
+        conflicts_with_all = ["list_outputs", "list_windows"]
+    )]
     pub output: Option<String>,
-    /// Open and close available charts for the visible HDV items.
-    #[arg(long, requires = "output")]
+    /// Scan item results and visit available price charts.
+    #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
     pub scan_items: bool,
+    /// Check resource categories in the live HDV sidebar.
+    #[arg(long, requires = "output", group = "scan_mode")]
+    pub check_categories: bool,
+    /// Scroll the selected list to the top before scanning.
+    #[arg(long, requires_all = ["output", "scan_mode"])]
+    pub top: bool,
     /// List connected Niri outputs and their logical geometry.
     #[arg(long, conflicts_with = "list_windows")]
     pub list_outputs: bool,
@@ -44,9 +55,6 @@ pub struct Args {
     /// Tesseract language model(s), for example fra+eng.
     #[arg(long, default_value = "fra+eng")]
     pub language: String,
-    /// Emit recognised text and word coordinates as JSON.
-    #[arg(long)]
-    pub json: bool,
 }
 
 impl Args {
@@ -88,15 +96,22 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_live_output() -> Result<(), clap::Error> {
-        let args = Args::try_parse_from([BIN, "--output", "DP-2", "--json"])?;
+    fn accepts_explicit_live_modes() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from([BIN, "--output", "DP-2", "--scan-item"])?;
         assert_eq!(args.output.as_deref(), Some("DP-2"));
-        assert!(args.json);
+        assert!(args.scan_items);
+        assert!(!args.top);
+
+        let args = Args::try_parse_from([BIN, "--output", "DP-2", "--check-categories", "--top"])?;
+        assert!(args.check_categories);
+        assert!(args.top);
         Ok(())
     }
 
     #[test]
     fn rejects_live_scan_and_output_listing_together() {
-        assert!(Args::try_parse_from([BIN, "--output", "DP-2", "--list-outputs"]).is_err());
+        assert!(Args::try_parse_from([
+            BIN, "--output", "DP-2", "--scan-item", "--list-outputs",
+        ]).is_err());
     }
 }

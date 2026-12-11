@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::prelude::*;
+use crate::{prelude::*, scan::hdv::Rect};
 
 /// Metadata for a window exposed by Niri.
 #[derive(Clone, Debug, Serialize)]
@@ -23,7 +23,7 @@ struct WindowInfo {
 
 /// Logical geometry for a connected Niri output.
 #[derive(Clone, Debug, Serialize)]
-struct OutputInfo {
+pub(crate) struct OutputInfo {
     /// Connector name, such as DP-1.
     name: String,
     /// Output origin on Niri's global logical coordinate plane.
@@ -38,15 +38,54 @@ struct OutputInfo {
 
 /// Captures a named Wayland output and returns its PNG bytes.
 pub(crate) async fn capture_output(program: &str, output: &str) -> Result<Vec<u8>> {
+    capture_png(program, "-o", output).await
+}
+
+/// Captures a region in global logical Wayland coordinates.
+pub(crate) async fn capture_region(program: &str, geometry: &str) -> Result<Vec<u8>> {
+    capture_png(program, "-g", geometry).await
+}
+
+/// Captures an uncompressed PNG and logs capture time.
+async fn capture_png(program: &str, selector: &str, area: &str) -> Result<Vec<u8>> {
+    let started = std::time::Instant::now();
     let result = Command::new(program)
-        .args(["-o", output, "-t", "png", "-"])
+        .args([selector, area, "-t", "png", "-l", "0", "-"])
         .output()
         .await?;
     ensure_success(program, result.status, &result.stderr)?;
     if result.stdout.is_empty() {
-        return Err(Error::Input(format!("capture of '{output}' returned an empty image")));
+        return Err(Error::Input(format!("capture of '{area}' returned an empty image")));
     }
+    tracing::debug!(selector, area, elapsed_ms = started.elapsed().as_millis(), "Captured screenshot");
     Ok(result.stdout)
+}
+
+/// Finds the logical geometry of the selected output.
+pub(crate) async fn output_geometry(niri: &str, name: &str) -> Result<OutputInfo> {
+    outputs(niri).await?.into_iter().find(|output| output.name == name)
+        .ok_or_else(|| Error::Input(format!("Niri did not report geometry for '{name}'")))
+}
+
+impl OutputInfo {
+    /// Converts a screenshot rectangle to an enclosing logical capture region.
+    pub(crate) fn region_geometry(&self, rect: Rect, pixels: (u32, u32)) -> Option<String> {
+        let (width, height) = pixels;
+        if width == 0 || height == 0 || self.width == 0 || self.height == 0
+            || rect.left >= rect.right || rect.top >= rect.bottom
+            || rect.right > width || rect.bottom > height
+        {
+            return None;
+        }
+
+        let left = u64::from(rect.left) * u64::from(self.width) / u64::from(width);
+        let top = u64::from(rect.top) * u64::from(self.height) / u64::from(height);
+        let right = (u64::from(rect.right) * u64::from(self.width)).div_ceil(u64::from(width));
+        let bottom = (u64::from(rect.bottom) * u64::from(self.height)).div_ceil(u64::from(height));
+        let x = i64::from(self.x) + i64::try_from(left).ok()?;
+        let y = i64::from(self.y) + i64::try_from(top).ok()?;
+        Some(format!("{x},{y} {}x{}", right - left, bottom - top))
+    }
 }
 
 /// Prints connected outputs and their logical geometry as JSON.
@@ -189,6 +228,23 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn converts_a_region_on_a_fractionally_scaled_output_at_a_negative_origin() {
+        let output = OutputInfo {
+            name: "DP-2".to_string(),
+            x: -1920,
+            y: -1152,
+            width: 2048,
+            height: 1152,
+        };
+        let rect = Rect { left: 1221, top: 335, right: 1375, bottom: 356 };
+        assert_eq!(
+            output.region_geometry(rect, (2560, 1440)).as_deref(),
+            Some("-944,-884 124x17")
+        );
+        assert_eq!(output.region_geometry(rect, (1000, 1440)), None);
+    }
 
     #[test]
     fn unwraps_niri_ipc_response() {

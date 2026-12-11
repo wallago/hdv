@@ -15,7 +15,9 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     }
 
     let output = args.output.as_deref().ok_or_else(|| {
-        Error::Input("choose --output <NAME>, --list-outputs, or --list-windows".to_string())
+        Error::Input(
+            "use --output <NAME> with --scan-item or --check-categories, or use --list-outputs or --list-windows".to_string()
+        )
     })?;
     let mut interface = LiveCategoryInterface {
         args,
@@ -27,20 +29,14 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     if args.scan_items {
         return print_visible_items(&interface).await;
     }
-    let report = scan::traversal::scan(&mut interface).await?;
+    let report = scan::traversal::scan(&mut interface, args.top).await?;
 
-    if args.json {
-        let output = serde_json::to_string_pretty(&report)
-            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
-        println!("{output}");
-    } else {
-        for category in report.categories {
-            println!("{}", category.name);
-        }
-        let stop = serde_json::to_value(report.stop)
-            .map_err(|error| Error::Ocr(format!("could not encode stop reason: {error}")))?;
-        println!("Category scan ended ({})", stop.as_str().unwrap_or_default());
+    for category in report.categories {
+        println!("{}", category.name);
     }
+    let stop = serde_json::to_value(report.stop)
+        .map_err(|error| Error::Ocr(format!("could not encode stop reason: {error}")))?;
+    println!("Category scan ended ({})", stop.as_str().unwrap_or_default());
     Ok(())
 }
 
@@ -72,23 +68,33 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
         point: (u32::midpoint(region.left, region.right), u32::midpoint(region.top, region.bottom)),
         pixels: image.dimensions(),
     };
-    let mut at_top = false;
-    for _ in 0..256 {
-        let (next, moved) = advance_item_results(interface, &panel, &wheel_target, &image, true).await?;
-        image = next;
-        if !moved {
-            at_top = true;
-            break;
+    if args.top {
+        let mut at_top = false;
+        for _ in 0..256 {
+            let (next, moved) =
+                advance_item_results(interface, &panel, &wheel_target, &image, true).await?;
+            image = next;
+            if !moved {
+                at_top = true;
+                break;
+            }
         }
-    }
-    if !at_top {
-        return Err(Error::Input("could not rewind the item results to the top".to_string()));
+        if !at_top {
+            return Err(Error::Input("could not rewind the item results to the top".to_string()));
+        }
     }
 
     let mut items = Vec::new();
     let mut visited = HashSet::new();
     let mut complete = false;
     let mut chart_cache = None;
+    let chart_output = match scan::capture::output_geometry(&args.niri_tool, interface.output).await {
+        Ok(output) => Some(output),
+        Err(error) => {
+            tracing::debug!(%error, "Using full-output chart captures");
+            None
+        }
+    };
     for _ in 0..10_000 {
         let page = scan::items::recognize(
             &image, region, unit, &args.ocr_tool, &args.language,
@@ -104,7 +110,10 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
             if visited.contains(&key) {
                 continue;
             }
-            visit_item(interface, &panel, &mut item, image.dimensions(), &mut chart_cache).await?;
+            visit_item(
+                interface, &panel, &mut item, image.dimensions(), &mut chart_cache,
+                chart_output.as_ref(),
+            ).await?;
             tracing::debug!(
                 item = %item.name,
                 category = %item.category,
@@ -137,15 +146,9 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     if !complete {
         return Err(Error::Input("item scan reached its page limit before the bottom".to_string()));
     }
-    if args.json {
-        let output = serde_json::to_string_pretty(&items)
-            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
-        println!("{output}");
-    } else {
-        for item in items {
-            let chart = if item.chart_visited { "chart visited" } else { "no chart detected" };
-            println!("{} ({}) — {chart}", item.name, item.category);
-        }
+    for item in items {
+        let chart = if item.chart_visited { "chart visited" } else { "no chart detected" };
+        println!("{} ({}) — {chart}", item.name, item.category);
     }
     Ok(())
 }
@@ -207,6 +210,7 @@ async fn visit_item(
     item: &mut scan::items::ItemRow,
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
+    chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<()> {
     let args = interface.args;
     let row = item.bounds;
@@ -236,7 +240,9 @@ async fn visit_item(
         &args.language,
     ).await?;
     if let Some(point) = item.chart_button {
-        visit_item_chart(interface, panel, point, current.dimensions(), chart_cache).await?;
+        visit_item_chart(
+            interface, panel, point, current.dimensions(), chart_cache, chart_output,
+        ).await?;
         item.chart_visited = true;
     }
     Ok(())
@@ -249,18 +255,56 @@ async fn visit_item_chart(
     point: (u32, u32),
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
+    chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<()> {
     click_chart_target(interface.output, point, pixels).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let args = interface.args;
-    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
-    let chart = scan::hdv::Screenshot::decode(&png)?;
-    let close = scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache).await?;
-    click_chart_target(interface.output, close, chart.dimensions()).await?;
+    let regional_close = if let Some(saved) = chart_cache.as_ref() {
+        match saved.regional_close(&args.capture_tool).await {
+            Ok(close) => close,
+            Err(error) => {
+                tracing::debug!(%error, "Chart header capture failed");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let close_target = if let Some(close) = regional_close {
+        tracing::debug!("Confirmed the chart from its header crop");
+        scan::pointer::Target { point: close, pixels }
+    } else {
+        let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+        let chart = scan::hdv::Screenshot::decode(&png)?;
+        let close = scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache).await?;
+        if let (Some(saved), Some(output)) = (chart_cache.as_mut(), chart_output)
+            && let Err(error) = saved.remember_header(&args.capture_tool, output).await
+        {
+            tracing::debug!(%error, "Could not cache the chart header crop");
+        }
+        scan::pointer::Target { point: close, pixels: chart.dimensions() }
+    };
+    click_chart_target(interface.output, close_target.point, close_target.pixels).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
+    if let Some(saved) = chart_cache.as_ref() {
+        match saved.header_disappeared(&args.capture_tool).await {
+            Ok(true) => {
+                tracing::debug!("Confirmed chart closure from its header crop");
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(error) => tracing::debug!(%error, "Chart closure crop capture failed"),
+        }
+    }
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let live_hdv = scan::hdv::Screenshot::decode(&png)?;
+    if let Some(saved) = chart_cache.as_ref()
+        && saved.matches(&live_hdv)?
+    {
+        return Err(Error::Ocr("the market chart remained open after clicking its close button".to_string()));
+    }
     panel.observe(&live_hdv)?;
     Ok(())
 }

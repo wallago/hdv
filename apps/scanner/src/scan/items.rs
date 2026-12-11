@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::{
     prelude::*,
     scan::{
+        capture,
         hdv::{Rect, Screenshot, TitleAnchor, luminance, normalize, title_seam},
         ocr,
         types::OcrLine,
@@ -273,11 +274,76 @@ pub(crate) struct CachedChart {
     title_pixels: Vec<u8>,
     dimensions: (u32, u32),
     close: (u32, u32),
+    header: Option<ChartHeader>,
+}
+
+/// Reference image captured through the same logical region as later samples.
+struct ChartHeader {
+    geometry: String,
+    pixels: Vec<u8>,
 }
 
 impl CachedChart {
+    /// Records a regional reference after full-output chart detection succeeds.
+    pub(crate) async fn remember_header(
+        &mut self,
+        program: &str,
+        output: &capture::OutputInfo,
+    ) -> Result<()> {
+        self.header = None;
+        let (width, height) = self.dimensions;
+        let (x, y) = self.close;
+        let pad = (self.title.bottom - self.title.top).max(4);
+        let region = Rect {
+            left: self.title.left.min(x).saturating_sub(pad),
+            top: self.title.top.min(y).saturating_sub(pad),
+            right: self.title.right.max(x).saturating_add(pad).min(width),
+            bottom: self.title.bottom.max(y).saturating_add(pad).min(height),
+        };
+        let Some(geometry) = output.region_geometry(region, self.dimensions) else {
+            return Ok(());
+        };
+        let pixels = capture_header(program, &geometry).await?;
+        if pixels.contains(&0) {
+            self.header = Some(ChartHeader { geometry, pixels });
+        }
+        Ok(())
+    }
+
+    /// Checks the header strip and returns the saved X when it matches.
+    pub(crate) async fn regional_close(&self, program: &str) -> Result<Option<(u32, u32)>> {
+        let Some(header) = &self.header else {
+            return Ok(None);
+        };
+        let current = capture_header(program, &header.geometry).await?;
+        if current.len() != header.pixels.len() {
+            return Ok(None);
+        }
+        let ink = header.pixels.iter().filter(|&&pixel| pixel == 0).count();
+        let changed = header.pixels.iter().zip(&current)
+            .filter(|&(before, after)| before != after)
+            .count();
+        Ok((changed <= ink / 4).then_some(self.close))
+    }
+
+    /// Checks whether the chart disappeared from its confirmed location.
+    pub(crate) async fn header_disappeared(&self, program: &str) -> Result<bool> {
+        let Some(header) = &self.header else {
+            return Ok(false);
+        };
+        let current = capture_header(program, &header.geometry).await?;
+        if current.len() != header.pixels.len() {
+            return Ok(false);
+        }
+        let ink = header.pixels.iter().filter(|&&pixel| pixel == 0).count();
+        let missing = header.pixels.iter().zip(&current)
+            .filter(|&(&before, &after)| before == 0 && after != 0)
+            .count();
+        Ok(missing > ink / 2)
+    }
+
     /// Checks the saved title and close glyph on a fresh capture.
-    fn matches(&self, image: &Screenshot) -> Result<bool> {
+    pub(crate) fn matches(&self, image: &Screenshot) -> Result<bool> {
         if self.dimensions != image.dimensions() {
             return Ok(false);
         }
@@ -291,6 +357,14 @@ impl CachedChart {
         Ok(ink > 0 && changed <= ink / 4
             && cross_score(x, y, arm, |x, y| luminance(image.pixel(x, y)) >= 130) >= 3 * arm)
     }
+}
+
+/// Captures and masks just the chart header strip.
+async fn capture_header(program: &str, geometry: &str) -> Result<Vec<u8>> {
+    let png = capture::capture_region(program, geometry).await?;
+    let image = Screenshot::decode(&png)?;
+    let (right, bottom) = image.dimensions();
+    image.masked_title_crop(Rect { left: 0, top: 0, right, bottom })
 }
 
 /// Confirms the chart window and returns the center of its close glyph.
@@ -344,6 +418,7 @@ pub(crate) async fn chart_close(
         title_pixels: image.masked_title_crop(title)?,
         dimensions: image.dimensions(),
         close,
+        header: None,
     });
     Ok(close)
 }
