@@ -1,77 +1,436 @@
+/* Palette and base layout from wallago/todo's and wallago/skimmer's web apps, so all three look alike. */
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-  line-height: 1.5;
+  --bg: #191a1b;
+  --panel: #202223;
+  --accent: #4be374;
+  --accent-bis: #163521;
+  --text: #cfe9d4;
+  --muted: #678070;
+  --warn: #ffbe3c;
+  --info: #5aa0ff;
+  --error: #eb5757;
+  color-scheme: dark;
+  font:
+    16px / 1.4 system-ui,
+    sans-serif;
 }
 
-main {
-  max-width: 40rem;
-  margin: 4rem auto;
-  padding: 0 1rem;
+* {
+  box-sizing: border-box;
 }
 
 button {
   font: inherit;
-  padding: 0.5rem 1rem;
-  border-radius: 0.5rem;
+  color: inherit;
   cursor: pointer;
 }
 
-main {
-  max-width: 64rem;
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
 }
 
-header,
-.toolbar {
+/* Header on top, then the tabs, then the pages filling the rest */
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 8px;
+  padding: max(8px, env(safe-area-inset-top)) 16px 8px;
+  flex: none;
+  background: var(--bg);
+  border-bottom: 1px solid var(--accent-bis);
 }
 
-.sign-in {
-  display: grid;
-  gap: 0.75rem;
-  max-width: 20rem;
+header .title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
 }
 
-.sign-in label {
-  display: grid;
+nav {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
 }
 
-input,
-select {
-  font: inherit;
-  padding: 0.25rem 0.5rem;
+nav button {
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+nav button:active {
+  color: var(--accent);
+  background: var(--accent-bis);
+}
+
+main,
+.content {
+  padding: 8px 16px 48px;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+main.single {
+  overflow-y: auto;
+  width: 100%;
+}
+
+/* Page tabs, under the header */
+.tabs {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--accent-bis);
+}
+
+.tab {
+  flex: 1;
+  max-width: 160px;
+  padding: 6px 10px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+}
+
+.tab.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* Pages side by side, one screen wide each, snapping as they are swiped */
+.pager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.page {
+  flex: 0 0 100%;
+  overflow-y: auto;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+h2 {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 20px 0 6px;
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.status.error {
+  color: var(--error);
+  font-size: 13px;
+}
+
+.empty {
+  color: var(--muted);
+  padding: 24px 0;
+  text-align: center;
 }
 
 .hint {
-  opacity: 0.75;
-  font-size: 0.9rem;
+  margin: 20px 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 
-.scroll {
+/* Margin filter and refresh, as skimmer's day strip */
+.toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
   overflow-x: auto;
+  margin: 0;
+  padding: 8px 0 10px;
+  border: 0;
 }
 
-table {
-  border-collapse: collapse;
-  width: 100%;
+.chips legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.chip {
+  flex: none;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid transparent;
+  font-size: 14px;
+}
+
+.chip.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  margin-bottom: 10px;
+  background: none;
+  border: 0;
+  font-size: 20px;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Summary tiles, as todo's dashboard */
+.summary {
+  margin: 4px 0 8px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--accent-bis);
+  border-radius: 12px;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.tile span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.tile strong {
+  font-size: clamp(18px, 5vw, 24px);
   font-variant-numeric: tabular-nums;
 }
 
-th,
-td {
-  padding: 0.25rem 0.5rem;
-  text-align: right;
+.good {
+  color: var(--accent);
+}
+
+/* Deal rows, as todo's list */
+li.deal {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--panel);
+}
+
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.profit {
+  flex: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.margin {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.margin.big {
+  color: var(--accent);
+}
+
+.steady {
+  color: var(--accent);
+}
+
+.moves {
+  color: var(--warn);
+}
+
+.new {
+  color: var(--info);
+}
+
+/* Sign-in form, as todo's dialog */
+.panel {
+  margin: 24px auto;
+  max-width: 480px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--accent-bis);
+  border-radius: 12px;
+}
+
+.panel h2 {
+  margin-top: 0;
+}
+
+label {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--accent-bis);
+  border-radius: 8px;
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.grow {
+  flex: 1;
+}
+
+.buttons button {
+  padding: 8px 14px;
+  border: 1px solid var(--accent-bis);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.buttons .primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.buttons button:disabled {
+  opacity: 0.6;
+}
+
+.bad {
+  color: var(--error);
+}
+
+.up {
+  color: var(--accent);
+}
+
+.down {
+  color: var(--error);
+}
+
+/* Trend label and the average's line over 30 days */
+.trend {
   white-space: nowrap;
 }
 
-th:first-child,
-td:first-child {
-  text-align: left;
+.line .trend {
+  flex: none;
+  font-size: 13px;
 }
 
-tbody tr:nth-child(odd) {
-  background: color-mix(in srgb, currentColor 6%, transparent);
+.spark {
+  flex: none;
+  align-self: center;
+}
+
+/* "Skip falling", beside the margin chips */
+.chip.toggle {
+  margin-bottom: 10px;
+  color: var(--muted);
+}
+
+.chip.toggle.on {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.tiles.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.plan {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+
+/* The buy list, numbered */
+ol {
+  margin: 0;
+  padding: 0 0 0 22px;
+}
+
+ol li.deal::marker {
+  color: var(--muted);
 }

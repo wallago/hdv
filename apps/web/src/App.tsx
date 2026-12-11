@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabaseBackend } from "./backend";
 import { Deals } from "./components/Deals";
+import { Invest } from "./components/Invest";
+import { Movers } from "./components/Movers";
+import { Pager } from "./components/Pager";
 import { SignIn } from "./components/SignIn";
 import type { Backend, NameLookup } from "./deals";
 import { itemNames } from "./item-names";
 
-/** The page: the sign-in form, then the deals once signed in. */
+/**
+ * The app: the sign-in form, then three pages to swipe between once signed
+ * in: what to invest in, every deal, and the market movers.
+ */
 export function App({ backend, names }: { backend?: Backend; names?: NameLookup }) {
   const api = useMemo(() => backend ?? supabaseBackend(), [backend]);
   const lookup = useMemo(() => names ?? itemNames(), [names]);
@@ -17,19 +23,34 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
   }, [api]);
 
   const load = useMemo(() => api.deals.bind(api), [api]);
+  const loadMovers = useMemo(() => api.movers.bind(api), [api]);
 
   return (
-    <main>
+    <>
       <header>
-        <h1>HDV deals</h1>
+        <h1 className="title">HDV deals</h1>
         {signedIn && (
-          <button type="button" onClick={() => api.signOut()}>
-            Sign out
-          </button>
+          <nav>
+            <button type="button" onClick={() => api.signOut()}>
+              Sign out
+            </button>
+          </nav>
         )}
       </header>
-      {signedIn === false && <SignIn onSignIn={api.signIn.bind(api)} />}
-      {signedIn && <Deals load={load} names={lookup} />}
-    </main>
+      {signedIn === false && (
+        <main className="single">
+          <SignIn onSignIn={api.signIn.bind(api)} />
+        </main>
+      )}
+      {signedIn && (
+        <Pager
+          pages={[
+            { title: "Invest", content: <Invest load={load} names={lookup} /> },
+            { title: "Deals", content: <Deals load={load} names={lookup} /> },
+            { title: "Movers", content: <Movers load={loadMovers} names={lookup} /> },
+          ]}
+        />
+      )}
+    </>
   );
 }
