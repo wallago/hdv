@@ -1,6 +1,6 @@
 # sniffer
 
-The `hdv` command. Watches the Dofus 3 game's network traffic while you play and prints the
+The `hdv-sniffer` command watches the Dofus 3 game's network traffic while you play and prints the
 messages it can decode, including auction house (HDV) prices. With a
 `[supabase]` table in its config, it also stores those prices in Supabase,
 where the web app ranks the deals.
@@ -52,7 +52,7 @@ binary runs under `sudo`. From the repo root:
 
 ```sh
 nix develop                   # brings cargo and libpcap
-just sniffer::sniff           # builds, then runs `sudo hdv -v`
+just sniffer::sniff           # builds, then runs `sudo hdv-sniffer -v`
 ```
 
 Then launch Dofus, log in, open the HDV and browse. With `-v` only prices
@@ -162,6 +162,7 @@ A capture holds your whole session, login included: keep it to yourself.
 
 ## Settings
 
-`hdv --help` lists the flags. The interface and port can also go in a
+`hdv-sniffer --help` lists the flags. Use `nix run .#hdv-sniffer -- --help`
+to inspect them through the flake. The interface and port can also go in a
 config file, see `config.example.toml`; under `sudo` it's read from root's
 `~/.config/hdv/config.toml`, so passing `--config` is simpler.
