@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Deal, NameLookup } from "../deals";
 import { ItemName } from "./ItemName";
+import { MonthChange, Sparkline, TrendBadge } from "./Trend";
 
 /** Margins to filter on, as fractions. */
 const MARGINS = [0.05, 0.1, 0.2, 0.3, 0.5];
 
-/** Below this, the average barely moved over two weeks. */
-const STEADY = 0.05;
+/** From this margin up, a deal stands out in the list. */
+const BIG_MARGIN = 0.3;
 
 /** Kamas the way the game writes them: `1 234 567`. */
 export function kamas(value: number): string {
@@ -30,12 +31,61 @@ export function ago(iso: string, now: number = Date.now()): string {
   return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
 }
 
-/** Whether the item's average holds steady, from its two-week history. */
-export function stability(deal: Deal): string {
-  if (deal.average_spread === null || (deal.average_days ?? 0) < 2) {
-    return "new";
-  }
-  return deal.average_spread < STEADY ? "steady" : `moves ±${percent(deal.average_spread)}`;
+/** The count, best profit, best margin and falling items of the deals shown. */
+function Summary({ deals }: { deals: Deal[] }) {
+  const best = Math.max(0, ...deals.map((deal) => deal.profit));
+  const margin = Math.max(0, ...deals.map((deal) => deal.margin));
+  const falling = deals.filter((deal) => deal.trend === "falling").length;
+  return (
+    <div className="summary">
+      <div className="tiles">
+        <div className="tile">
+          <span>Deals</span>
+          <strong>{deals.length}</strong>
+        </div>
+        <div className="tile">
+          <span>Max profit</span>
+          <strong className="good">{kamas(best)}</strong>
+        </div>
+        <div className="tile">
+          <span>Max margin</span>
+          <strong>{percent(margin)}</strong>
+        </div>
+        <div className="tile">
+          <span>Falling</span>
+          <strong className={falling > 0 ? "bad" : undefined}>{falling}</strong>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One deal: the item, its price line and its profit, then the lot's numbers. */
+function DealRow({ deal, names }: { deal: Deal; names: NameLookup }) {
+  return (
+    <li className="deal">
+      <div className="line">
+        <span className="name">
+          <ItemName itemId={deal.item_id} lookup={names} />
+        </span>
+        <Sparkline fields={deal} />
+        <strong className="profit">+{kamas(deal.profit)}</strong>
+      </div>
+      <div className="meta">
+        <span>
+          ×{deal.lot_size} for {kamas(deal.lot_price)}
+        </span>
+        <span>{kamas(deal.unit_price)} each</span>
+        <span>avg {kamas(deal.average_price)}</span>
+        <span className={deal.margin >= BIG_MARGIN ? "margin big" : "margin"}>
+          {percent(deal.margin)}
+        </span>
+        <TrendBadge fields={deal} />
+        <MonthChange fields={deal} />
+        <span>{ago(deal.seen_at)}</span>
+      </div>
+    </li>
+  );
 }
 
 /** Direction of the average over the latest week compared with the previous week. */
@@ -61,82 +111,86 @@ export function Deals({
   names: NameLookup;
 }) {
   const [minMargin, setMinMargin] = useState(0.1);
+  const [skipFalling, setSkipFalling] = useState(false);
   const [deals, setDeals] = useState<Deal[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(() => {
     setError(null);
+    setLoading(true);
     load(minMargin)
       .then(setDeals)
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Failed"));
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Failed"))
+      .finally(() => setLoading(false));
   }, [load, minMargin]);
 
   useEffect(refresh, [refresh]);
 
+  const shown = deals?.filter((deal) => !(skipFalling && deal.trend === "falling")) ?? null;
+
   return (
     <section>
       <div className="toolbar">
-        <label>
-          Margin at least{" "}
-          <select value={minMargin} onChange={(event) => setMinMargin(Number(event.target.value))}>
-            {MARGINS.map((margin) => (
-              <option key={margin} value={margin}>
-                {percent(margin)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" onClick={refresh}>
-          Refresh
+        <fieldset className="chips">
+          <legend>Margin at least</legend>
+          {MARGINS.map((margin) => (
+            <button
+              type="button"
+              key={margin}
+              className={margin === minMargin ? "chip on" : "chip"}
+              aria-pressed={margin === minMargin}
+              onClick={() => setMinMargin(margin)}
+            >
+              {percent(margin)}
+            </button>
+          ))}
+        </fieldset>
+        <button
+          type="button"
+          className={skipFalling ? "chip toggle on" : "chip toggle"}
+          aria-pressed={skipFalling}
+          onClick={() => setSkipFalling(!skipFalling)}
+        >
+          Skip falling
+        </button>
+        <button
+          type="button"
+          className={loading ? "icon spin" : "icon"}
+          aria-label="Refresh"
+          onClick={refresh}
+        >
+          ⟳
         </button>
       </div>
-      <p className="hint">
-        Estimated profit assumes resale at the game's average, less the 2% listing tax. Check the
-        trend and stability before buying: an average is not a guaranteed sale price.
-      </p>
-      {error !== null && <p role="alert">{error}</p>}
-      {deals === null && error === null && <p>Loading…</p>}
+      {error !== null && (
+        <p className="status error" role="alert">
+          {error}
+        </p>
+      )}
+      {deals === null && error === null && <p className="empty">Loading…</p>}
       {deals?.length === 0 && (
-        <p>No deal yet. Run the sniffer and browse the HDV to bring prices in.</p>
+        <p className="empty">No deal yet. Run the sniffer and browse the HDV to bring prices in.</p>
       )}
-      {deals !== null && deals.length > 0 && (
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Item</th>
-                <th scope="col">Lot</th>
-                <th scope="col">Price</th>
-                <th scope="col">Per unit</th>
-                <th scope="col">Average</th>
-                <th scope="col">Profit</th>
-                <th scope="col">Margin</th>
-                <th scope="col">Trend (7d)</th>
-                <th scope="col">Stability</th>
-                <th scope="col">Seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {deals.map((deal) => (
-                <tr key={`${deal.item_id}-${deal.lot_size}`}>
-                  <td>
-                    <ItemName itemId={deal.item_id} lookup={names} />
-                  </td>
-                  <td>×{deal.lot_size}</td>
-                  <td>{kamas(deal.lot_price)}</td>
-                  <td>{kamas(deal.unit_price)}</td>
-                  <td>{kamas(deal.average_price)}</td>
-                  <td>{kamas(deal.profit)}</td>
-                  <td>{percent(deal.margin)}</td>
-                  <td>{trend(deal)}</td>
-                  <td>{stability(deal)}</td>
-                  <td>{ago(deal.seen_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {deals !== null && deals.length > 0 && shown?.length === 0 && (
+        <p className="empty">Every deal at this margin is on a falling item.</p>
       )}
+      {shown !== null && shown.length > 0 && (
+        <>
+          <Summary deals={shown} />
+          <h2>Under the average</h2>
+          <ul aria-label="Deals">
+            {shown.map((deal) => (
+              <DealRow key={`${deal.item_id}-${deal.lot_size}`} deal={deal} names={names} />
+            ))}
+          </ul>
+        </>
+      )}
+      <p className="hint">
+        Profit is what reselling the lot unit by unit at the game's average would bring, after the
+        2% listing tax. The trend is the slope of the game's daily average over two weeks: a deal on
+        a falling item may have to be resold under today's average.
+      </p>
     </section>
   );
 }

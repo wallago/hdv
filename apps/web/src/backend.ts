@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Backend, Deal } from "./deals";
+import type { Backend, Deal, ItemTrend } from "./deals";
 
 /**
  * The `kamas` Supabase project. The publishable key is meant to ship in the
@@ -11,7 +11,10 @@ const SUPABASE_KEY = "sb_publishable_bkgIBJa9Vi7zblC8ks3XzQ_qq6CaXAa";
 /** How many deals to show at most. */
 const LIMIT = 100;
 
-/** The real backend: Supabase Auth and the `deals` view. */
+/** How many market movers to show at most. */
+const MOVERS = 10;
+
+/** The real backend: Supabase Auth and the `deals` and `trends` views. */
 export function supabaseBackend(): Backend {
   const client = createClient(SUPABASE_URL, SUPABASE_KEY);
   return {
@@ -40,6 +43,19 @@ export function supabaseBackend(): Backend {
         .order("profit", { ascending: false })
         .limit(LIMIT)
         .overrideTypes<Deal[], { merge: false }>();
+      if (error !== null) {
+        throw new Error(error.message);
+      }
+      return data;
+    },
+    async movers(direction) {
+      const { data, error } = await client
+        .from("trends")
+        .select("*")
+        .eq("trend", direction)
+        .order("week_change", { ascending: direction === "falling" })
+        .limit(MOVERS)
+        .overrideTypes<ItemTrend[], { merge: false }>();
       if (error !== null) {
         throw new Error(error.message);
       }

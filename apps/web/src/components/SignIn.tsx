@@ -18,7 +18,8 @@ export function SignIn({
   }
 
   return (
-    <form className="sign-in" onSubmit={submit}>
+    <form className="panel" onSubmit={submit}>
+      <h2>Sign in</h2>
       <label>
         Email
         <input name="email" type="email" autoComplete="email" required />
@@ -27,10 +28,17 @@ export function SignIn({
         Password
         <input name="password" type="password" autoComplete="current-password" required />
       </label>
-      <button type="submit" disabled={busy}>
-        Sign in
-      </button>
-      {error !== null && <p role="alert">{error}</p>}
+      {error !== null && (
+        <p className="status error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="buttons">
+        <span className="grow" />
+        <button type="submit" className="primary" disabled={busy}>
+          Sign in
+        </button>
+      </div>
     </form>
   );
 }

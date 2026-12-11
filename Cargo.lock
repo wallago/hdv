@@ -247,6 +247,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dirs"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
 name = "dirs-sys"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -415,15 +424,15 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hdv"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "better-panic",
  "clap",
- "dirs",
+ "dirs 7.0.0",
  "etherparse",
  "pcap",
  "pretty_assertions",
- "rstest",
+ "rstest 0.29.1",
  "rustls",
  "rustls-native-certs",
  "serde",
@@ -442,10 +451,10 @@ version = "0.1.0"
 dependencies = [
  "better-panic",
  "clap",
- "dirs",
+ "dirs 6.0.0",
  "png",
  "pretty_assertions",
- "rstest",
+ "rstest 0.26.1",
  "serde",
  "serde_json",
  "thiserror",
@@ -823,7 +832,18 @@ checksum = "f5a3193c063baaa2a95a33f03035c8a72b83d97a54916055ba22d35ed3839d49"
 dependencies = [
  "futures-timer",
  "futures-util",
- "rstest_macros",
+ "rstest_macros 0.26.1",
+]
+
+[[package]]
+name = "rstest"
+version = "0.29.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
+dependencies = [
+ "futures-timer",
+ "futures-util",
+ "rstest_macros 0.29.1",
 ]
 
 [[package]]
@@ -841,6 +861,24 @@ dependencies = [
  "relative-path",
  "rustc_version",
  "syn 2.0.119",
+ "unicode-ident",
+]
+
+[[package]]
+name = "rstest_macros"
+version = "0.29.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25018259fbc1cbcb0d01b5b3bc2296c1bbe2e20d0e72efe81dde11e860b7e3b4"
+dependencies = [
+ "cfg-if",
+ "glob",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "relative-path",
+ "rustc_version",
+ "syn 3.0.10",
  "unicode-ident",
 ]
 

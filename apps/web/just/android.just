@@ -37,13 +37,15 @@ apk OUT=".": install
     # `src-tauri/icons/` are its sources.
     if [ ! -d src-tauri/gen/android ]; then
         cargo tauri android init --ci --skip-targets-install
-        # `tauri icon` writes the launcher icons into the `gen/android` next to
-        # its output folder: point a scratch `gen` at ours, and drop the rest.
-        scratch="$(mktemp -d)"
-        ln -s "$PWD/src-tauri/gen" "$scratch/gen"
-        cargo tauri icon src-tauri/icons/icon.png --output "$scratch/icons"
-        rm -rf "$scratch"
     fi
+    # `tauri icon` writes the launcher icons into the `gen/android` next to
+    # its output folder: point a scratch `gen` at ours, and drop the rest.
+    # `icon.json` gives Android an adaptive icon: the glyph in its safe zone
+    # over the app's dark background. Rerun every build so a new icon lands.
+    scratch="$(mktemp -d)"
+    ln -s "$PWD/src-tauri/gen" "$scratch/gen"
+    cargo tauri icon src-tauri/icons/icon.json --output "$scratch/icons"
+    rm -rf "$scratch"
     cargo tauri android build --apk --target aarch64 --ci
 
     mapfile -t unsigned < <(find src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk')

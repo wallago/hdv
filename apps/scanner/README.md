@@ -13,10 +13,6 @@ inside the sidebar.
 
 ## Usage
 
-Run the packaged scanner from a Niri session:
-
-    nix run .#hdv-scan -- --list-outputs
-
 List the connected outputs:
 
     just scanner::scan --list-outputs

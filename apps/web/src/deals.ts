@@ -1,5 +1,38 @@
+/**
+ * Where an item's average price is heading, from its last 30 days:
+ * `new` under 5 days of history, else `volatile`, `rising`, `falling` or `flat`.
+ */
+export type TrendKind = "rising" | "falling" | "flat" | "volatile" | "new";
+
+/** Which way the market movers list looks. */
+export type Direction = "rising" | "falling";
+
+/** The trend columns, shared by a deal and a row of the `trends` view. */
+export interface TrendFields {
+  /** Where the average is heading; `null` when the item has no recent average. */
+  trend: TrendKind | null;
+  /** The 14-day fitted change, per week, as a share of the price (0.08 = +8%/week). */
+  week_change: number | null;
+  /** The latest average against its 30-day mean. */
+  month_change: number | null;
+  /** Standard deviation over mean of the average, over 30 days. */
+  volatility: number | null;
+  /** The daily averages of the last 30 days, oldest first. */
+  history: number[] | null;
+}
+
+/** One item's trend: a row of the `trends` view. */
+export interface ItemTrend extends TrendFields {
+  /** The item's id in the game data. */
+  item_id: number;
+  /** The item's latest average price per unit. */
+  average_price: number;
+  /** Days with an average in the last 30. */
+  days: number;
+}
+
 /** One lot on sale, against its item's average price: a row of the `deals` view. */
-export interface Deal {
+export interface Deal extends TrendFields {
   /** The item's id in the game data. */
   item_id: number;
   /** The item's type (category), if the game sent it. */
@@ -38,6 +71,8 @@ export interface Backend {
   signOut(): Promise<void>;
   /** The best deals with at least `minMargin` margin, most profit first. */
   deals(minMargin: number): Promise<Deal[]>;
+  /** The items moving most in `direction`, fastest first. */
+  movers(direction: Direction): Promise<ItemTrend[]>;
 }
 
 /** Looks an item's name up by id; resolves to `null` when unknown. */
