@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4 - 2026-12-11
+
+### 🚀 Features
+
+- *(web)* Plan what to buy with a budget, on swipeable pages  by @wallago in [#27](https://github.com/wallago/hdv/pull/27)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.3...v0.1.4
+
 ## 0.1.3 - 2026-12-11
 
 ### 🚀 Features
