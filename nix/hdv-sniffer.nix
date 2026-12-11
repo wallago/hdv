@@ -6,9 +6,13 @@
   release ? true,
 }:
 naersk'.buildPackage {
-  name = "hdv";
+  name = "hdv-sniffer";
   inherit src release;
 
+  cargoBuildOptions = options: options ++ [
+    "--package"
+    "hdv"
+  ];
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs = [ pkgs.libpcap ];
   meta = {
@@ -17,6 +21,6 @@ naersk'.buildPackage {
       asl20
       mit
     ];
-    mainProgram = "hdv";
+    mainProgram = "hdv-sniffer";
   };
 }
