@@ -1,0 +1,381 @@
+//! Recognises the visible item cards inside the HDV results pane.
+
+use serde::Serialize;
+
+use crate::{
+    prelude::*,
+    scan::{
+        hdv::{Rect, Screenshot, TitleAnchor, luminance, normalize, title_seam},
+        ocr,
+        types::OcrLine,
+    },
+};
+
+/// One visible result card.
+#[derive(Debug, Serialize)]
+pub(crate) struct ItemRow {
+    /// Recognised item name.
+    pub name: String,
+    /// Recognised category beneath the name.
+    pub category: String,
+    /// Card band in screenshot pixels.
+    pub bounds: Rect,
+    /// Center of the chart icon, when detected in the opened item details.
+    pub chart_button: Option<(u32, u32)>,
+    /// Whether the chart was opened and closed.
+    pub chart_visited: bool,
+}
+
+/// Detects result cards and reads the text column in each card.
+pub(crate) async fn recognize(
+    image: &Screenshot,
+    region: Rect,
+    title_height: u32,
+    program: &str,
+    language: &str,
+) -> Result<Vec<ItemRow>> {
+    let rows = card_rows(image, region, title_height);
+    if rows.is_empty() {
+        return Err(Error::Ocr("no complete item cards found in the HDV results pane".to_string()));
+    }
+    let crop = image.grayscale_crop(region)?;
+    let result = ocr::recognize(program, language, &crop).await?;
+    let items = rows.into_iter()
+        .filter_map(|row| item_from_lines(&result.lines, region, row))
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return Err(Error::Ocr("no item names matched the visible HDV result cards".to_string()));
+    }
+    Ok(items)
+}
+
+/// Finds full-height card bands by sampling their background between text columns.
+fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
+    let width = region.right - region.left;
+    let probes = [4, 5, 6].map(|column| region.left + column * width / 10);
+    let is_card = |y| {
+        probes.iter().filter(|&&x| {
+            let [red, _, blue] = image.pixel(x, y);
+            red >= 38 && blue.saturating_sub(red) >= 22
+        }).count() >= 2
+    };
+
+    let mut rows = Vec::new();
+    let mut start = None;
+    for y in region.top..region.bottom {
+        if is_card(y) {
+            start.get_or_insert(y);
+        } else if let Some(top) = start.take()
+            && top != region.top
+            && y - top >= title_height.saturating_mul(2)
+        {
+            rows.push(Rect { top, bottom: y, ..region });
+        }
+    }
+    rows
+}
+
+/// Builds an item from the name lines and the final category line.
+fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> {
+    let width = row.right - row.left;
+    let name_column = row.left + width / 9..row.left + width / 2;
+    let mut text_rows = Vec::new();
+
+    for line in lines {
+        let mut words = Vec::new();
+        let mut top = u32::MAX;
+        for word in &line.words {
+            let bounds = Rect {
+                left: word.left,
+                top: word.top,
+                right: word.left.saturating_add(word.width),
+                bottom: word.top.saturating_add(word.height),
+            }.from_ocr_crop(crop);
+            let center_y = u32::midpoint(bounds.top, bounds.bottom);
+            if name_column.contains(&bounds.left)
+                && (row.top..row.bottom).contains(&center_y)
+                && word.text.chars().any(char::is_alphanumeric)
+            {
+                top = top.min(bounds.top);
+                words.push(word.text.as_str());
+            }
+        }
+        if !words.is_empty() {
+            text_rows.push((top, words.join(" ")));
+        }
+    }
+
+    text_rows.sort_by_key(|(top, _)| *top);
+    let (_, category) = text_rows.pop()?;
+    if text_rows.is_empty() {
+        return None;
+    }
+    let name = text_rows.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ");
+    Some(ItemRow { name, category, bounds: row, chart_button: None, chart_visited: false })
+}
+
+/// Finds the chart icon to the right of the price label in the item detail panel.
+pub(crate) async fn chart_button(
+    image: &Screenshot,
+    sidebar: Rect,
+    results: Rect,
+    title: TitleAnchor,
+    program: &str,
+    language: &str,
+) -> Result<Option<(u32, u32)>> {
+    let (width, height) = image.dimensions();
+    let unit = title.bottom - title.top;
+    let detail = Rect {
+        left: sidebar.left.saturating_sub(results.right - results.left),
+        top: title.top.saturating_sub(2 * unit),
+        right: sidebar.left.min(width),
+        bottom: title.bottom.saturating_add(9 * unit).min(height),
+    };
+    if detail.left >= detail.right || detail.top >= detail.bottom {
+        return Err(Error::Ocr("no room for the item detail panel beside the HDV".to_string()));
+    }
+
+    let crop = image.grayscale_crop(detail)?;
+    let result = ocr::recognize(program, language, &crop).await?;
+    let price = price_label(&result.lines, detail)
+        .ok_or_else(|| Error::Ocr("could not confirm the opened item detail panel".to_string()))?;
+    let center_y = u32::midpoint(price.top, price.bottom);
+    let span = (unit * 3 / 4).clamp(7, 20);
+    let left = price.right.saturating_add(unit / 2);
+    let right = price.right.saturating_add(12 * unit).min(detail.right);
+    let top = center_y.saturating_sub(unit / 2).max(detail.top);
+    let bottom = center_y.saturating_add(unit).min(detail.bottom);
+    let bright = |x, y| {
+        let pixel @ [red, green, blue] = image.pixel(x, y);
+        luminance(pixel) >= 140
+            && red.max(green).max(blue) - red.min(green).min(blue) <= 45
+    };
+
+    let mut button: Option<(u32, u32)> = None;
+    for y in top.max(detail.top + span)..bottom {
+        for x in left..right.saturating_sub(span) {
+            if !has_chart_axes(x, y, span, bright) {
+                continue;
+            }
+
+            let point = (x + span / 2, y - span / 2);
+            if let Some((previous_x, previous_y)) = button {
+                if previous_x.abs_diff(point.0) > span || previous_y.abs_diff(point.1) > span {
+                    return Err(Error::Ocr("found multiple chart icon candidates".to_string()));
+                }
+            } else {
+                button = Some(point);
+            }
+        }
+    }
+    Ok(button)
+}
+
+/// Locates the `Prix moyen` label independently of the price amount.
+fn price_label(lines: &[OcrLine], crop: Rect) -> Option<Rect> {
+    for line in lines {
+        for (index, left) in line.words.iter().enumerate() {
+            let label = normalize(&left.text);
+            let label = label.trim_end_matches(|character: char| !character.is_alphanumeric());
+            let label_end = match label {
+                "prixmoyen" => index,
+                "prix" => {
+                    let Some(_) = line.words.get(index + 1)
+                        .filter(|word| normalize(&word.text) == "moyen")
+                    else {
+                        continue;
+                    };
+                    index + 1
+                }
+                _ => continue,
+            };
+            let right = line.words[label_end + 1..]
+                .iter()
+                .skip_while(|word| !word.text.chars().any(char::is_alphanumeric))
+                .take_while(|word| {
+                    word.text.trim_start().starts_with(|character: char| character.is_ascii_digit())
+                })
+                .last()
+                .unwrap_or(&line.words[label_end]);
+            return Some(Rect {
+                left: left.left,
+                top: left.top.min(right.top),
+                right: right.left.saturating_add(right.width),
+                bottom: left.top.saturating_add(left.height)
+                    .max(right.top.saturating_add(right.height)),
+            }.from_ocr_crop(crop));
+        }
+    }
+    None
+}
+
+/// Matches bright left and bottom axes with a visible mark inside the graph.
+fn has_chart_axes(x: u32, y: u32, span: u32, bright: impl Fn(u32, u32) -> bool) -> bool {
+    let support = (span * 3 / 4) as usize;
+    (0..span).filter(|&offset| bright(x, y - offset)).count() >= support
+        && (0..span).filter(|&offset| bright(x + offset, y)).count() >= support
+        && (3..span).any(|dx| {
+            (3..span).any(|dy| bright(x + dx, y - dy))
+        })
+}
+
+/// Confirms the chart window and returns the center of its close glyph.
+pub(crate) async fn chart_close(
+    image: &Screenshot,
+    program: &str,
+    language: &str,
+) -> Result<(u32, u32)> {
+    let mask = image.title_mask()?;
+    let result = ocr::recognize(program, language, &mask).await?;
+    let title = chart_title(&result.lines)
+        .ok_or_else(|| Error::Ocr("could not confirm the Cours du marché window".to_string()))?;
+    let unit = title.bottom - title.top;
+    let (_, right, _) = title_seam(image, title, unit)
+        .ok_or_else(|| Error::Ocr("could not locate the market chart header".to_string()))?;
+    let (width, height) = image.dimensions();
+    let arm = (unit / 3).clamp(3, 8);
+    let center_y = u32::midpoint(title.top, title.bottom);
+    let expected_x = right.saturating_sub(unit);
+    let left = right.saturating_sub(2 * unit).max(title.right).max(arm);
+    let end = right.saturating_sub(unit / 3).min(width.saturating_sub(arm));
+    let top = center_y.saturating_sub(unit / 3).max(arm);
+    let bottom = center_y.saturating_add(unit / 3).min(height.saturating_sub(arm));
+    let bright = |x, y| luminance(image.pixel(x, y)) >= 130;
+
+    let mut best = None;
+    for y in top..bottom {
+        for x in left..end {
+            let score = cross_score(x, y, arm, bright);
+            if score >= 3 * arm {
+                let distance = x.abs_diff(expected_x) + y.abs_diff(center_y);
+                let candidate = (score, std::cmp::Reverse(distance), x, y);
+                if best.is_none_or(|previous| candidate > previous) {
+                    best = Some(candidate);
+                }
+            }
+        }
+    }
+    best.map(|(_, _, x, y)| (x, y))
+        .ok_or_else(|| Error::Ocr("could not locate the market chart close button".to_string()))
+}
+
+/// Locates the chart title from the OCR result for the masked screenshot.
+fn chart_title(lines: &[OcrLine]) -> Option<Rect> {
+    let mut matches = lines.iter().flat_map(|line| line.words.windows(3)).filter_map(|words| {
+        if [normalize(&words[0].text), normalize(&words[1].text), normalize(&words[2].text)]
+            != ["cours", "du", "marche"]
+        {
+            return None;
+        }
+        let top = words.iter().map(|word| word.top).min()?;
+        let bottom = words.iter().map(|word| word.top.saturating_add(word.height)).max()?;
+        (bottom - top >= 4).then_some(Rect {
+            left: words[0].left,
+            top,
+            right: words[2].left.saturating_add(words[2].width),
+            bottom,
+        })
+    });
+    let title = matches.next()?;
+    matches.next().is_none().then_some(title)
+}
+
+/// Counts bright pixels along the two diagonals of a close glyph.
+fn cross_score(x: u32, y: u32, arm: u32, bright: impl Fn(u32, u32) -> bool) -> u32 {
+    (0..=2 * arm).map(|offset| {
+        let column = x - arm + offset;
+        u32::from(bright(column, y - arm + offset))
+            + u32::from(bright(column, y + arm - offset))
+    }).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::types::OcrWord;
+
+    #[test]
+    fn distinguishes_a_chart_glyph_from_bare_axes() {
+        let axes = |x: u32, y: u32| x == 10 || y == 20;
+        assert!(!has_chart_axes(10, 20, 10, axes));
+        assert!(has_chart_axes(10, 20, 10, |x, y| {
+            axes(x, y) || (x == 16 && y == 14)
+        }));
+    }
+
+    /// Creates a line from the upscaled OCR result.
+    fn line(text: &str, x: u32, y: u32) -> OcrLine {
+        OcrLine {
+            page: 1,
+            block: 1,
+            paragraph: 1,
+            line: y,
+            text: text.to_string(),
+            words: vec![OcrWord {
+                page: 1,
+                block: 1,
+                paragraph: 1,
+                line: y,
+                text: text.to_string(),
+                left: x,
+                top: y,
+                width: 60,
+                height: 20,
+                confidence: 90.0,
+            }],
+        }
+    }
+
+    #[test]
+    fn close_glyph_requires_both_diagonals() {
+        let arm = 4;
+        let one = cross_score(10, 10, arm, |x, y| x == y);
+        let both = cross_score(10, 10, arm, |x, y| x == y || x + y == 20);
+        assert!(one < 3 * arm);
+        assert!(both >= 3 * arm);
+    }
+
+    #[test]
+    fn recognizes_a_fused_price_label() {
+        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let lines = [line("Prixmoyen:", 20, 40)];
+        assert_eq!(
+            price_label(&lines, crop),
+            Some(Rect { left: 110, top: 220, right: 140, bottom: 230 })
+        );
+    }
+
+    #[test]
+    fn price_anchor_extends_past_all_parts_of_the_amount() {
+        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let mut price = line("Prixmoyen:", 20, 40);
+        for (text, x) in [(":", 85), ("31", 100), ("107", 170), ("#", 240)] {
+            price.words.extend(line(text, x, 40).words);
+        }
+        assert_eq!(
+            price_label(&[price], crop),
+            Some(Rect { left: 110, top: 220, right: 215, bottom: 230 })
+        );
+    }
+
+    #[test]
+    fn keeps_wrapped_item_names_and_excludes_other_columns() -> Result<()> {
+        let crop = Rect { left: 200, top: 100, right: 700, bottom: 600 };
+        let row = Rect { left: 200, top: 150, right: 700, bottom: 225 };
+        let lines = [
+            line("Aile de Larve", 140, 120),
+            line("de Koutoulou", 140, 148),
+            line("Aile", 140, 186),
+            line("200", 560, 120),
+            line("92 083", 820, 120),
+            line("Alliage Ivre", 140, 300),
+        ];
+
+        let item = item_from_lines(&lines, crop, row)
+            .ok_or_else(|| Error::Ocr("expected a result card".to_string()))?;
+        assert_eq!(item.name, "Aile de Larve de Koutoulou");
+        assert_eq!(item.category, "Aile");
+        assert_eq!(item.bounds, row);
+        Ok(())
+    }
+}

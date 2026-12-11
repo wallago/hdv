@@ -24,6 +24,9 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         panel: None,
         click_index: 0,
     };
+    if args.scan_items {
+        return print_visible_items(&interface).await;
+    }
     let report = scan::traversal::scan(&mut interface).await?;
 
     if args.json {
@@ -39,6 +42,110 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         println!("Category scan ended ({})", stop.as_str().unwrap_or_default());
     }
     Ok(())
+}
+
+/// Visits the visible items and opens their charts when available.
+#[allow(clippy::print_stdout)]
+async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()> {
+    let args = interface.args;
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let image = scan::hdv::Screenshot::decode(&png)?;
+    let panel = interface.locate_initial_panel(&image, &png).await?;
+    let mut items = scan::items::recognize(
+        &image,
+        panel.results,
+        panel.title.bottom - panel.title.top,
+        &args.ocr_tool,
+        &args.language,
+    ).await?;
+    let title = panel.title;
+    let title_target = scan::pointer::Target {
+        point: (
+            u32::midpoint(title.left, title.right),
+            u32::midpoint(title.top, title.bottom),
+        ),
+        pixels: image.dimensions(),
+    };
+    let output = interface.output.to_string();
+    tracing::debug!("Clicking the HDV title before opening the first item");
+    tokio::task::spawn_blocking(move || scan::pointer::click(&output, title_target, 250))
+        .await
+        .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    for item in &mut items {
+        let row = item.bounds;
+        let target = scan::pointer::Target {
+            point: (
+                row.left + (row.right - row.left) / 5,
+                u32::midpoint(row.top, row.bottom),
+            ),
+            pixels: image.dimensions(),
+        };
+        let output = interface.output.to_string();
+        tracing::debug!(item = %item.name, point = ?target.point, "Opening item details");
+        tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
+            .await
+            .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+        let current = scan::hdv::Screenshot::decode(&png)?;
+        panel.observe(&current)?;
+        item.chart_button = scan::items::chart_button(
+            &current,
+            panel.region,
+            panel.results,
+            panel.title,
+            &args.ocr_tool,
+            &args.language,
+        ).await?;
+        if let Some(point) = item.chart_button {
+            visit_item_chart(interface, &panel, point, current.dimensions()).await?;
+            item.chart_visited = true;
+        }
+    }
+    if args.json {
+        let output = serde_json::to_string_pretty(&items)
+            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
+        println!("{output}");
+    } else {
+        for item in items {
+            let chart = if item.chart_visited { "chart visited" } else { "no chart detected" };
+            println!("{} ({}) — {chart}", item.name, item.category);
+        }
+    }
+    Ok(())
+}
+
+/// Visits one chart and confirms HDV is visible again before the next item.
+async fn visit_item_chart(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    point: (u32, u32),
+    pixels: (u32, u32),
+) -> Result<()> {
+    click_chart_target(interface.output, point, pixels).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let args = interface.args;
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let chart = scan::hdv::Screenshot::decode(&png)?;
+    let close = scan::items::chart_close(&chart, &args.ocr_tool, &args.language).await?;
+    click_chart_target(interface.output, close, chart.dimensions()).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let live_hdv = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&live_hdv)?;
+    Ok(())
+}
+
+/// Sends one click to a confirmed chart control.
+async fn click_chart_target(output: &str, point: (u32, u32), pixels: (u32, u32)) -> Result<()> {
+    let output = output.to_string();
+    let target = scan::pointer::Target { point, pixels };
+    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
+        .await
+        .map_err(|error| Error::Input(format!("Wayland chart click failed: {error}")))?
 }
 
 /// Captures and scrolls the HDV sidebar on one live Wayland output.

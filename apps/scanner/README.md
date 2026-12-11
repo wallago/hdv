@@ -41,3 +41,13 @@ and verified selections.
 
 Category entries include the recognised name, label and checkbox bounds in
 screenshot pixels, checkbox state when readable, and mean OCR confidence.
+
+Inspect the visible items after selecting the desired categories:
+
+    just scanner::scan --output DP-2 --scan-items --json
+
+This command opens each visible item and visits its chart when the chart button
+is present. It confirms the chart title before closing it, then checks that
+the HDV is visible before continuing. JSON includes the item name, category,
+card bounds, chart button coordinates, and whether the chart was visited.
+It processes the current results page.

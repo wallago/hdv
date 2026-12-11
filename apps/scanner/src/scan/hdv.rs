@@ -257,6 +257,8 @@ pub(crate) struct CachedPanel {
     pub title: TitleAnchor,
     /// Full sidebar viewport, including the area above the first category.
     pub region: Rect,
+    /// Item results pane, excluding the category sidebar.
+    pub results: Rect,
     /// Scrollbar track, which stays fixed while its thumb moves.
     track: Rect,
     /// Crop used to confirm that the title is still in place.
@@ -277,12 +279,22 @@ impl CachedPanel {
         let title_region = image.title_region(title).ok_or_else(|| {
             Error::Ocr("could not crop the confirmed HDV title".to_string())
         })?;
+        let results = Rect {
+            left: scrollbar.track.right.max(panel.category_region.right),
+            top: scrollbar.track.top,
+            right: panel.bounds.right,
+            bottom: panel.category_region.bottom,
+        };
+        if results.left >= results.right || results.top >= results.bottom {
+            return Err(Error::Ocr("invalid HDV results pane bounds".to_string()));
+        }
         Ok(Self {
             title,
             region: Rect {
                 top: scrollbar.track.top,
                 ..panel.category_region
             },
+            results,
             track: scrollbar.track,
             title_region,
             title_pixels: image.masked_title_crop(title_region)?,
@@ -667,7 +679,11 @@ fn longest_run(
 }
 
 /// Finds the widest title-bar seam crossing the OCR title center.
-fn title_seam(image: &Screenshot, title: TitleAnchor, unit: u32) -> Option<(u32, u32, u32)> {
+pub(crate) fn title_seam(
+    image: &Screenshot,
+    title: TitleAnchor,
+    unit: u32,
+) -> Option<(u32, u32, u32)> {
     let center = u32::midpoint(title.left, title.right);
     (title.bottom..title.bottom.saturating_add(2 * unit).min(image.height))
         .filter_map(|y| {

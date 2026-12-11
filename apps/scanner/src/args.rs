@@ -23,6 +23,9 @@ pub struct Args {
     /// Scan the live HDV category panel on the named Wayland output.
     #[arg(long, value_name = "OUTPUT", conflicts_with_all = ["list_outputs", "list_windows"])]
     pub output: Option<String>,
+    /// Open and close available charts for the visible HDV items.
+    #[arg(long, requires = "output")]
+    pub scan_items: bool,
     /// List connected Niri outputs and their logical geometry.
     #[arg(long, conflicts_with = "list_windows")]
     pub list_outputs: bool,
