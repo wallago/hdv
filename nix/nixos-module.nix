@@ -1,4 +1,5 @@
-# Installs the HDV scanner, sniffer, and deals app when enabled.
+# Installs the sniffer behind a wrapper holding CAP_NET_RAW, so it captures
+# without sudo, and the deals app.
 self:
 {
   config,
@@ -12,8 +13,14 @@ let
 in
 {
   options.programs.hdv = {
-    scan = lib.mkEnableOption "the HDV scanner";
-    sniffer = lib.mkEnableOption "the HDV sniffer, allowed to capture without root";
+    sniffer = {
+      enable = lib.mkEnableOption "the HDV sniffer, allowed to capture without root";
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = hdvPkgs.hdv;
+        description = "The sniffer package (the `hdv` command).";
+      };
+    };
     deals = {
       enable = lib.mkEnableOption "the HDV deals desktop app";
       package = lib.mkOption {
@@ -25,14 +32,11 @@ in
   };
 
   config = lib.mkMerge [
-    (lib.mkIf cfg.scan {
-      environment.systemPackages = [ hdvPkgs.hdv-scan ];
-    })
-    (lib.mkIf cfg.sniffer {
-      # /run/wrappers/bin/hdv-sniffer: runs as the caller, with the one
+    (lib.mkIf cfg.sniffer.enable {
+      # /run/wrappers/bin/hdv: runs as the caller, with the one
       # capability libpcap needs to open an AF_PACKET socket.
-      security.wrappers.hdv-sniffer = {
-        source = lib.getExe hdvPkgs.hdv-sniffer;
+      security.wrappers.hdv = {
+        source = lib.getExe cfg.sniffer.package;
         owner = "root";
         group = "root";
         capabilities = "cap_net_raw+ep";
