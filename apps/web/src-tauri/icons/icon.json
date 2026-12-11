@@ -1,0 +1,5 @@
+{
+  "default": "icon.svg",
+  "bg_color": "#191a1b",
+  "android_fg": "android-fg.svg"
+}
