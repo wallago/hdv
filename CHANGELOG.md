@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3 - 2026-12-11
+
+### 🚀 Features
+
+- *(web)* Give the app a speckled egg icon  by @wallago in [#25](https://github.com/wallago/hdv/pull/25)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.2...v0.1.3
+
 ## 0.1.2 - 2026-12-11
 
 ### 🚀 Features
