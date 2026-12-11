@@ -38,8 +38,7 @@ pub(crate) fn scroll(output_name: &str, target: Target, direction: Direction) ->
 }
 
 /// Moves to the checkbox and uses the seat pointer to left-click it.
-pub(crate) fn click(output_name: &str, target: Target) -> Result<()> {
-    const POINTER_SETTLE_MS: u64 = 250;
+pub(crate) fn click(output_name: &str, target: Target, settle_ms: u64) -> Result<()> {
     tracing::debug!(
         output = output_name,
         point = ?target.point,
@@ -47,8 +46,10 @@ pub(crate) fn click(output_name: &str, target: Target) -> Result<()> {
         "Moving pointer to category checkbox"
     );
     move_pointer(output_name, target, None)?;
-    tracing::debug!(wait_ms = POINTER_SETTLE_MS, "Wayland pointer move acknowledged");
-    thread::sleep(Duration::from_millis(POINTER_SETTLE_MS));
+    tracing::debug!(wait_ms = settle_ms, "Wayland pointer move acknowledged");
+    if settle_ms != 0 {
+        thread::sleep(Duration::from_millis(settle_ms));
+    }
     tracing::debug!("Running wlrctl pointer click left");
     let result = Command::new("wlrctl")
         .args(["pointer", "click", "left"])

@@ -21,7 +21,7 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         args,
         output,
         target: None,
-        last_title: None,
+        panel: None,
         click_index: 0,
     };
     let report = scan::traversal::scan(&mut interface).await?;
@@ -49,8 +49,8 @@ struct LiveCategoryInterface<'a> {
     output: &'a str,
     /// Validated scroll target from the latest observation.
     target: Option<scan::pointer::Target>,
-    /// Title bounds from the last frame in which the sidebar was recognized.
-    last_title: Option<scan::hdv::TitleAnchor>,
+    /// Fixed title, sidebar, and track bounds for this scan.
+    panel: Option<scan::hdv::CachedPanel>,
     /// Next position in the four-point checkbox click cycle.
     click_index: u8,
 }
@@ -60,39 +60,38 @@ impl LiveCategoryInterface<'_> {
     async fn capture_page(&mut self) -> Result<scan::categories::CategoryPage> {
         let png = scan::capture::capture_output(&self.args.capture_tool, self.output).await?;
         let image = scan::hdv::Screenshot::decode(&png)?;
-        let (title, page) = self.recognize_page(&image, &png).await?;
+        if self.panel.is_none() {
+            self.panel = Some(self.locate_initial_panel(&image, &png).await?);
+        }
+        let panel = self.panel.as_ref().ok_or_else(|| {
+            Error::Ocr("HDV panel has not been located".to_string())
+        })?;
+        let scrollbar = panel.observe(&image)?;
+        let page = scan::categories::recognize(
+            &image,
+            panel.region,
+            panel.title.bottom - panel.title.top,
+            scrollbar,
+            &self.args.ocr_tool,
+            &self.args.language,
+        ).await?;
         let region = page.region;
         let inset = ((region.right - region.left) / 10).max(1);
         self.target = Some(scan::pointer::Target {
             point: (region.right - inset, u32::midpoint(region.top, region.bottom)),
             pixels: image.dimensions(),
         });
-        self.last_title = Some(title);
         Ok(page)
     }
 
-    /// Tries the previous title area first, then searches the entire screenshot.
-    async fn recognize_page(
+    /// Locates the panel once, refining the first title box if needed.
+    async fn locate_initial_panel(
         &self,
         image: &scan::hdv::Screenshot,
         png: &[u8],
-    ) -> Result<(scan::hdv::TitleAnchor, scan::categories::CategoryPage)> {
+    ) -> Result<scan::hdv::CachedPanel> {
         let program = &self.args.ocr_tool;
         let language = &self.args.language;
-        if let Some(region) = self.last_title.and_then(|title| image.title_region(title)) {
-            let crop = image.grayscale_crop(region)?;
-            let result = scan::ocr::recognize_line(program, language, &crop).await?;
-            if let Ok(title) = scan::hdv::find_title(&result.words, &result.lines) {
-                let title = title.from_ocr_crop(region);
-                match scan::categories::recognize(image, title, program, language).await {
-                    Ok(page) => return Ok((title, page)),
-                    Err(Error::Ocr(error)) => tracing::debug!(%error, "Cropped title did not locate the sidebar"),
-                    Err(error) => return Err(error),
-                }
-            }
-            tracing::debug!("Searching the full frame for the HDV title");
-        }
-
         let result = scan::ocr::recognize(program, language, png).await?;
         let title = match scan::hdv::find_title(&result.words, &result.lines) {
             Ok(title) => title,
@@ -103,8 +102,22 @@ impl LiveCategoryInterface<'_> {
                 scan::hdv::find_title(&result.words, &result.lines)?
             }
         };
-        let page = scan::categories::recognize(image, title, program, language).await?;
-        Ok((title, page))
+
+        match scan::hdv::CachedPanel::new(image, title) {
+            Ok(panel) => Ok(panel),
+            Err(Error::Ocr(error)) => {
+                let Some(region) = image.title_region(title) else {
+                    return Err(Error::Ocr(error));
+                };
+                tracing::debug!(%error, "Refining the initial HDV title bounds");
+                let crop = image.masked_title_crop(region)?;
+                let result = scan::ocr::recognize_line(program, language, &crop).await?;
+                let title = scan::hdv::find_title(&result.words, &result.lines)?
+                    .from_ocr_crop(region);
+                scan::hdv::CachedPanel::new(image, title)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -125,7 +138,7 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
         let target = self.target.take().ok_or_else(|| {
             Error::Input("live scrolling requires a fresh HDV observation".to_string())
         })?;
-        let title = self.last_title.ok_or_else(|| {
+        let title = self.panel.as_ref().map(|panel| panel.title).ok_or_else(|| {
             Error::Input("live scrolling requires a confirmed HDV title".to_string())
         })?;
         let title_target = scan::pointer::Target {
@@ -138,7 +151,7 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
         let output = self.output.to_string();
         tokio::task::spawn_blocking(move || {
             tracing::debug!("Clicking the HDV title before scrolling");
-            scan::pointer::click(&output, title_target)?;
+            scan::pointer::click(&output, title_target, 250)?;
             std::thread::sleep(Duration::from_millis(250));
             scan::pointer::scroll(&output, target, direction)
         })
@@ -168,7 +181,7 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
             pixels: frame.pixels,
         };
         let output = self.output.to_string();
-        tokio::task::spawn_blocking(move || scan::pointer::click(&output, target))
+        tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
             .await
             .map_err(|error| Error::Input(format!("Wayland click task failed: {error}")))??;
         tokio::time::sleep(Duration::from_millis(250)).await;

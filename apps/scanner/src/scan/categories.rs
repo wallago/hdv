@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::{
     prelude::*,
     scan::{
-        hdv::{self, Rect, Screenshot, TitleAnchor, luminance},
+        hdv::{Rect, Screenshot, Scrollbar, luminance, normalize},
         ocr,
         types::OcrWord,
     },
@@ -48,16 +48,16 @@ pub(crate) struct CategoryPage {
     pub region: Rect,
 }
 
-/// Locates the category crop, detects checkbox outlines, and reads visible labels.
+/// Detects checkbox outlines and reads labels inside the saved sidebar.
 pub(crate) async fn recognize(
     image: &Screenshot,
-    title: TitleAnchor,
+    region: Rect,
+    title_height: u32,
+    scrollbar: Option<Scrollbar>,
     program: &str,
     language: &str,
 ) -> Result<CategoryPage> {
-    let panel = hdv::locate_panel(image, title)?;
-    let region = panel.category_region;
-    let checkboxes = find_checkboxes(image, region, title.bottom - title.top);
+    let checkboxes = find_checkboxes(image, region, title_height);
     if checkboxes.is_empty() {
         return Err(Error::Ocr("no category checkbox outlines were found".to_string()));
     }
@@ -74,7 +74,7 @@ pub(crate) async fn recognize(
     if categories.is_empty() {
         return Err(Error::Ocr("no labels matched the visible category checkboxes".to_string()));
     }
-    let scroll = panel.scrollbar.map(|bar| ScrollPosition {
+    let scroll = scrollbar.map(|bar| ScrollPosition {
         offset: bar.thumb.top.saturating_sub(bar.track.top),
         at_top: bar.at_top,
         at_bottom: bar.at_bottom,
@@ -206,8 +206,16 @@ fn label_for_checkbox(
         bounds.bottom = bounds.bottom.max(word_bounds.bottom);
     }
     let count = u16::try_from(name.len()).ok()?;
+    let name = name.join(" ");
+    let normalized = normalize(&name);
+    if normalized == "categories"
+        || normalized.starts_with("categories de res")
+        || normalized.starts_with("de ressou")
+    {
+        return None;
+    }
     Some(Category {
-        name: name.join(" "),
+        name,
         bounds,
         checkbox,
         checked,
@@ -218,6 +226,23 @@ fn label_for_checkbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_the_category_header_even_with_a_checkbox_candidate() {
+        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let checkbox = Rect { left: 110, top: 220, right: 126, bottom: 236 };
+        let words = [
+            word("CATÉGORIES", 70, 43, 82),
+            word("DE", 158, 43, 18),
+            word("RESSOU…", 182, 43, 70),
+        ];
+
+        assert!(label_for_checkbox(&words, crop, checkbox, Some(false)).is_none());
+        assert!(label_for_checkbox(&words[..1], crop, checkbox, Some(false)).is_none());
+
+        let fragment = [word("DE", 158, 43, 18), word("RESSOU...", 182, 43, 70)];
+        assert!(label_for_checkbox(&fragment, crop, checkbox, Some(false)).is_none());
+    }
 
     /// Creates a word in the upscaled OCR crop.
     fn word(text: &str, left: u32, top: u32, width: u32) -> OcrWord {

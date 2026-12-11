@@ -45,6 +45,10 @@ pub(crate) enum Stop {
     NoScrollProgress,
     /// Consecutive downward observations shared no category labels.
     NoPageOverlap,
+    /// At least one visible checkbox could not be confirmed checked.
+    SelectionUnverified,
+    /// The viewport changed or a category disappeared during verification.
+    PageChangedDuringSelection,
     /// The scan exhausted its scroll request budget.
     PageLimit,
 }
@@ -85,13 +89,16 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Repor
     let mut report = Report::empty(Stop::PageLimit);
     for step in 0..=MAX_STEPS {
         let keys: HashSet<_> = page.categories.iter().map(|cat| normalize(&cat.name)).collect();
-        if step != 0 && previous_keys.is_disjoint(&keys) {
-            return Ok(report.stopped(Stop::NoPageOverlap));
-        }
         let Some(position) = page.scroll else {
             return Ok(report.stopped(Stop::LostScrollbar));
         };
-        select_page(interface, &page, &mut report.selection_attempts).await?;
+        let overlap_missing = step != 0 && previous_keys.is_disjoint(&keys);
+        if overlap_missing && !position.at_bottom {
+            return Ok(report.stopped(Stop::NoPageOverlap));
+        }
+        let selection_stop =
+            verify_page_selection(interface, &mut page, position, &mut report.selection_attempts)
+                .await?;
         previous_keys = keys;
         for category in page.categories {
             let key = normalize(&category.name);
@@ -101,6 +108,12 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Repor
                 indices.insert(key, report.categories.len());
                 report.categories.push(category);
             }
+        }
+        if let Some(stop) = selection_stop {
+            return Ok(report.stopped(stop));
+        }
+        if overlap_missing {
+            return Ok(report.stopped(Stop::NoPageOverlap));
         }
         if position.at_bottom {
             return Ok(report.stopped(Stop::ReachedBottom));
@@ -117,6 +130,56 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Repor
     }
 
     Ok(report)
+}
+
+/// Verifies a whole batch in one capture and retries any remaining unchecked boxes once.
+async fn verify_page_selection(
+    interface: &mut impl CategoryInterface,
+    page: &mut CategoryPage,
+    position: ScrollPosition,
+    attempts: &mut Vec<String>,
+) -> Result<Option<Stop>> {
+    for _ in 0..2 {
+        if page.categories.iter().all(|category| category.checked == Some(true)) {
+            return Ok(None);
+        }
+
+        select_page(interface, page, attempts).await?;
+        let next = interface.observe().await?;
+        let same_position = next.scroll.is_some_and(|current| {
+            current.offset.abs_diff(position.offset) <= 3
+                && current.at_top == position.at_top
+                && current.at_bottom == position.at_bottom
+        });
+        if !same_position {
+            tracing::debug!(before = ?position, after = ?next.scroll, "Scrollbar changed during selection");
+            return Ok(Some(Stop::PageChangedDuringSelection));
+        }
+
+        for category in &page.categories {
+            let before = category.checkbox;
+            let found = next.categories.iter().any(|current| {
+                let after = current.checkbox;
+                before.left.abs_diff(after.left) <= 3
+                    && before.top.abs_diff(after.top) <= 3
+                    && before.right.abs_diff(after.right) <= 3
+                    && before.bottom.abs_diff(after.bottom) <= 3
+            });
+            if !found {
+                tracing::debug!(
+                    category = %category.name,
+                    checkbox = ?before,
+                    "Checkbox position could not be matched during selection"
+                );
+                return Ok(Some(Stop::PageChangedDuringSelection));
+            }
+        }
+
+        *page = next;
+    }
+
+    let unverified = page.categories.iter().any(|category| category.checked != Some(true));
+    Ok(unverified.then_some(Stop::SelectionUnverified))
 }
 
 /// Clicks the visibly unchecked boxes from the same observation.
@@ -264,7 +327,7 @@ mod tests {
     async fn stops_on_a_stalled_thumb_or_missing_overlap() -> Result<()> {
         for (next, expected) in [
             (page(&["Aile"], 0, false), Stop::NoScrollProgress),
-            (page(&["Fruit"], 20, true), Stop::NoPageOverlap),
+            (page(&["Fruit"], 20, false), Stop::NoPageOverlap),
         ] {
             let mut interface = Mock {
                 frames: [
@@ -298,45 +361,128 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clicks_unchecked_boxes_without_capturing_until_after_scroll() -> Result<()> {
-        let names = ["Aile", "Alliage", "Bois", "Cuir", "Fleur"];
+    async fn verifies_batches_before_scrolling_and_retries_the_bottom_page() -> Result<()> {
+        let names = ["Aile", "Alliage"];
         let mut initial = page(&names, 0, false);
         initial.categories[0].checked = Some(false);
         initial.categories[1].checked = Some(false);
         initial.categories[1].checkbox.top += 10;
         initial.categories[1].checkbox.bottom += 10;
-        initial.categories[3].checked = None;
-        initial.categories[4].checked = Some(false);
-        initial.categories[4].checkbox.top += 20;
-        initial.categories[4].checkbox.bottom += 20;
         let first = initial.categories[0].checkbox;
         let second = initial.categories[1].checkbox;
-        let third = initial.categories[4].checkbox;
+        let mut verified = page(&names, 0, false);
+        verified.categories[1].checkbox = second;
 
-        let mut next = page(&["Alliage", "Bois", "Cuir"], 24, true);
-        next.categories[2].checked = None;
+        let bottom_names = ["Alliage", "Fleur"];
+        let mut bottom = page(&bottom_names, 24, true);
+        bottom.categories[1].checked = Some(false);
+        let last = bottom.categories[1].checkbox;
+        let mut bottom_retry = page(&bottom_names, 24, true);
+        bottom_retry.categories[1].checked = Some(false);
+
         let mut interface = Mock {
-            frames: [Ok(page(&names, 0, false)), Ok(initial), Ok(next)].into(),
+            frames: [
+                Ok(page(&names, 0, false)),
+                Ok(initial),
+                Ok(verified),
+                Ok(bottom),
+                Ok(bottom_retry),
+                Ok(page(&bottom_names, 24, true)),
+            ].into(),
             input: Vec::new(),
         };
 
         let report = scan(&mut interface).await?;
         assert_eq!(report.stop, Stop::ReachedBottom);
-        assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Fleur"]);
-        assert_eq!(report.categories[0].checked, Some(false));
-        assert_eq!(report.categories[1].checked, Some(true));
-        assert_eq!(report.categories[3].checked, None);
+        assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Fleur", "Fleur"]);
+        assert!(report.categories.iter().all(|category| category.checked == Some(true)));
         assert_eq!(
             interface.input,
             [
                 Input::Scroll(Direction::Up),
                 Input::Click(first),
                 Input::Click(second),
-                Input::Click(third),
                 Input::Scroll(Direction::Down),
+                Input::Click(last),
+                Input::Click(last),
             ]
         );
         assert!(interface.frames.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verifies_the_bottom_even_if_the_last_scroll_skipped_overlap() -> Result<()> {
+        let mut bottom = page(&["Fleur"], 24, true);
+        bottom.categories[0].checked = Some(false);
+        let last = bottom.categories[0].checkbox;
+        let mut interface = Mock {
+            frames: [
+                Ok(page(&["Aile"], 0, false)),
+                Ok(page(&["Aile"], 0, false)),
+                Ok(bottom),
+                Ok(page(&["Fleur"], 24, true)),
+            ].into(),
+            input: Vec::new(),
+        };
+
+        let report = scan(&mut interface).await?;
+        assert_eq!(report.stop, Stop::NoPageOverlap);
+        assert_eq!(report.selection_attempts, ["Fleur"]);
+        assert_eq!(report.categories[1].checked, Some(true));
+        assert_eq!(
+            interface.input,
+            [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down), Input::Click(last)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verifies_a_checkbox_when_its_ocr_label_changes() -> Result<()> {
+        let mut initial = page(&["Œil"], 0, true);
+        initial.categories[0].checked = Some(false);
+        let checkbox = initial.categories[0].checkbox;
+        let mut interface = Mock {
+            frames: [
+                Ok(page(&["Œil"], 0, true)),
+                Ok(initial),
+                Ok(page(&["il"], 0, true)),
+            ].into(),
+            input: Vec::new(),
+        };
+
+        let report = scan(&mut interface).await?;
+        assert_eq!(report.stop, Stop::ReachedBottom);
+        assert_eq!(report.categories[0].checked, Some(true));
+        assert_eq!(report.selection_attempts, ["Œil"]);
+        assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Click(checkbox)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn does_not_scroll_past_an_unreadable_checkbox() -> Result<()> {
+        let mut unreadable = page(&["Aile"], 0, false);
+        unreadable.categories[0].checked = None;
+        let mut interface = Mock {
+            frames: [
+                Ok(page(&["Aile"], 0, false)),
+                Ok(page(&["Aile"], 0, false)),
+                Ok(page(&["Aile"], 0, false)),
+            ].into(),
+            input: Vec::new(),
+        };
+        interface.frames[1] = Ok(page(&["Aile"], 0, false));
+        for index in 1..=2 {
+            if let Some(Ok(frame)) = interface.frames.get_mut(index) {
+                frame.categories[0].checked = None;
+            }
+        }
+        interface.frames.push_back(Ok(unreadable));
+
+        let report = scan(&mut interface).await?;
+        assert_eq!(report.stop, Stop::SelectionUnverified);
+        assert_eq!(report.categories[0].checked, None);
+        assert_eq!(interface.input, [Input::Scroll(Direction::Up)]);
         Ok(())
     }
 }

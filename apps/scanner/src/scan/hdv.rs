@@ -56,6 +56,21 @@ impl Rect {
             bounds.right = bounds.right.max(word.left.saturating_add(word.width));
             bounds.bottom = bounds.bottom.max(word.top.saturating_add(word.height));
         }
+        if rest.len() >= 2 {
+            let words = || std::iter::once(first).chain(rest.iter().copied());
+            let mut heights: Vec<_> = words().map(|word| word.height).collect();
+            heights.sort_unstable();
+            let height = heights[heights.len() / 2];
+            if bounds.bottom - bounds.top > height.saturating_add(height / 2) {
+                let mut centers: Vec<_> = words()
+                    .map(|word| word.top.saturating_add(word.height / 2))
+                    .collect();
+                centers.sort_unstable();
+                let top = centers[centers.len() / 2].saturating_sub(height / 2);
+                bounds.top = bounds.top.max(top);
+                bounds.bottom = bounds.bottom.min(top.saturating_add(height));
+            }
+        }
         bounds
     }
 }
@@ -235,6 +250,69 @@ pub(crate) struct Scrollbar {
     pub at_bottom: bool,
 }
 
+/// Fixed HDV geometry for one scan of a stationary window.
+#[derive(Debug)]
+pub(crate) struct CachedPanel {
+    /// Confirmed title bounds used to focus the panel.
+    pub title: TitleAnchor,
+    /// Full sidebar viewport, including the area above the first category.
+    pub region: Rect,
+    /// Scrollbar track, which stays fixed while its thumb moves.
+    track: Rect,
+    /// Crop used to confirm that the title is still in place.
+    title_region: Rect,
+    /// Bright-text mask from the first confirmed capture.
+    title_pixels: Vec<u8>,
+    /// Dimensions of the output at the start of the scan.
+    dimensions: (u32, u32),
+}
+
+impl CachedPanel {
+    /// Locates the panel and saves the fixed geometry.
+    pub(crate) fn new(image: &Screenshot, title: TitleAnchor) -> Result<Self> {
+        let panel = locate_panel(image, title)?;
+        let scrollbar = panel.scrollbar.ok_or_else(|| {
+            Error::Ocr("could not locate the HDV scrollbar at startup".to_string())
+        })?;
+        let title_region = image.title_region(title).ok_or_else(|| {
+            Error::Ocr("could not crop the confirmed HDV title".to_string())
+        })?;
+        Ok(Self {
+            title,
+            region: Rect {
+                top: scrollbar.track.top,
+                ..panel.category_region
+            },
+            track: scrollbar.track,
+            title_region,
+            title_pixels: image.masked_title_crop(title_region)?,
+            dimensions: image.dimensions(),
+        })
+    }
+
+    /// Confirms the saved title position and reads the current thumb.
+    pub(crate) fn observe(&self, image: &Screenshot) -> Result<Option<Scrollbar>> {
+        if image.dimensions() != self.dimensions {
+            return Err(Error::Ocr("output dimensions changed during the HDV scan".to_string()));
+        }
+
+        let current = image.masked_title_crop(self.title_region)?;
+        let text_pixels = self.title_pixels.iter().filter(|&&pixel| pixel == 0).count();
+        let changed = self.title_pixels.iter().zip(&current)
+            .filter(|(before, after)| before != after)
+            .count();
+        if text_pixels == 0 || changed > text_pixels / 4 {
+            return Err(Error::Ocr("HDV title changed at its saved position".to_string()));
+        }
+
+        let unit = self.title.bottom - self.title.top;
+        let reference = self.region.right.checked_sub(unit).ok_or_else(|| {
+            Error::Ocr("invalid saved HDV sidebar bounds".to_string())
+        })?;
+        Ok(read_scrollbar_thumb(image, self.track, reference, unit))
+    }
+}
+
 /// Screenshot pixels in row-major order.
 #[derive(Debug)]
 pub(crate) struct Screenshot {
@@ -297,9 +375,9 @@ impl Screenshot {
     pub(crate) fn title_region(&self, title: TitleAnchor) -> Option<Rect> {
         let height = title.bottom.checked_sub(title.top)?;
         let region = Rect {
-            left: title.left.saturating_sub(height),
-            top: title.top.saturating_sub(height / 2),
-            right: title.right.saturating_add(height).min(self.width),
+            left: title.left.saturating_sub(height / 2),
+            top: title.top.saturating_sub(height / 3),
+            right: title.right.saturating_add(height / 2).min(self.width),
             bottom: title.bottom.saturating_add(height / 2).min(self.height),
         };
         (region.left < region.right && region.top < region.bottom).then_some(region)
@@ -321,8 +399,32 @@ impl Screenshot {
         Ok(pgm)
     }
 
+    /// Encodes the title crop with dark text on a white background.
+    pub(crate) fn masked_title_crop(&self, region: Rect) -> Result<Vec<u8>> {
+        self.encode_ocr_crop(region, |[red, green, blue]| {
+            let darkest = red.min(green).min(blue);
+            let brightest = red.max(green).max(blue);
+            if darkest >= 185 && brightest - darkest <= 45 {
+                0
+            } else {
+                255
+            }
+        })
+    }
+
     /// Encodes an upscaled, contrast-stretched grayscale crop as PGM.
     pub(crate) fn grayscale_crop(&self, region: Rect) -> Result<Vec<u8>> {
+        self.encode_ocr_crop(region, |pixel| {
+            luminance(pixel).saturating_sub(35).saturating_mul(2)
+        })
+    }
+
+    /// Encodes a cropped image at the scale used by the OCR coordinate mapping.
+    fn encode_ocr_crop(
+        &self,
+        region: Rect,
+        transform: impl Fn([u8; 3]) -> u8,
+    ) -> Result<Vec<u8>> {
         let width = region.right - region.left;
         let height = region.bottom - region.top;
         let mut pgm = Vec::new();
@@ -331,11 +433,10 @@ impl Screenshot {
 255", width * OCR_SCALE, height * OCR_SCALE)?;
         for y in 0..height * OCR_SCALE {
             for x in 0..width * OCR_SCALE {
-                let grey = luminance(self.pixel(
+                pgm.push(transform(self.pixel(
                     region.left + x / OCR_SCALE,
                     region.top + y / OCR_SCALE,
-                ));
-                pgm.push(grey.saturating_sub(35).saturating_mul(2));
+                )));
             }
         }
         Ok(pgm)
@@ -368,7 +469,7 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
         return None;
     }
 
-    let (left, right, seam) = title_seam(image, title, unit)?;
+    let (left, right, seam) = boundary(title_seam(image, title, unit), "title-bar seam")?;
     let inset = (right - left) / 12;
     let probes = [
         left + inset,
@@ -376,12 +477,12 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
         left + 8 * inset,
         right - inset,
     ];
-    let top = strongest_row_edge(
+    let top = boundary(strongest_row_edge(
         image,
         &probes,
         title.top.saturating_sub(2 * unit).max(1),
         title.top,
-    )?;
+    ), "panel top edge")?;
 
     let sample_y = seam.checked_add((9 * unit).max((right - left) / 3))?;
     let sample_end = sample_y.checked_add(unit)?;
@@ -395,12 +496,13 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
     samples.sort_unstable();
     let fill = samples[samples.len() / 2];
     let matches_fill = |x, y| color_distance(image.pixel(x, y), fill) <= 6;
-    let viewport_right = (sample_x..left + 5 * inset)
+    let viewport_right = boundary((sample_x..left + 5 * inset)
         .find(|&x| (sample_y - unit..sample_end)
             .filter(|&y| matches_fill(x, y))
             .count()
-            < unit as usize)?;
+            < unit as usize), "sidebar right edge")?;
     if viewport_right < left + 2 * inset || fill[2] < fill[0].saturating_add(12) {
+        tracing::debug!(viewport_right, left, ?fill, "Sidebar width or background rejected");
         return None;
     }
 
@@ -411,23 +513,29 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
             .count()
             >= 5
     };
-    if !fills_row(sample_y) {
+    let (viewport_top, fill_end) =
+        boundary(longest_run(seam..sample_end, unit, fills_row), "sidebar background span")?;
+    if viewport_top > sample_y || fill_end <= sample_y {
+        tracing::debug!(viewport_top, fill_end, sample_y, "Sidebar background span missed sample row");
         return None;
     }
-    let viewport_top = (seam..sample_y).rev().find(|&y| !fills_row(y))? + 1;
-    let viewport_bottom = (sample_y + 3 * unit..image.height)
+    let viewport_bottom = boundary((sample_y + 3 * unit..image.height)
         .find(|&y| {
-            !fills_row(y)
-                && probes.iter().filter(|&&x| {
-                    image.pixel(x, y)[0].saturating_sub(image.pixel(x, y - 1)[0]) >= 10
-                }).count() >= 3
-        })?;
-    let bottom = strongest_row_edge(
+            let divider_probes = (1..8).filter(|&column| {
+                let x = left + column * sidebar_step;
+                let before = image.pixel(x, y - 1);
+                let divider = image.pixel(x, y);
+                matches_fill(x, y - 1) && divider[0].saturating_sub(before[0]) >= 10
+            }).count();
+            divider_probes >= 5
+                && (1..=3).any(|offset| y + offset < image.height && fills_row(y + offset))
+        }), "sidebar footer")?;
+    let bottom = boundary(strongest_row_edge(
         image,
         &probes,
         viewport_bottom + unit,
         viewport_bottom.saturating_add(5 * unit).min(image.height - 1),
-    )?;
+    ), "panel bottom edge")?;
 
     let category_region = Rect {
         left,
@@ -445,6 +553,14 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
         category_region,
         scrollbar: find_scrollbar(image, category_region, seam, unit),
     })
+}
+
+/// Logs the specific boundary that could not be located.
+fn boundary<T>(result: Option<T>, name: &str) -> Option<T> {
+    if result.is_none() {
+        tracing::debug!(boundary = name, "HDV boundary not found");
+    }
+    result
 }
 
 /// Finds a tall, bright strip next to the category crop and locates its thumb.
@@ -490,6 +606,19 @@ fn find_scrollbar(
         .last()
         .unwrap_or(column)
         + 1;
+    let track = Rect { left, top, right, bottom };
+    read_scrollbar_thumb(image, track, reference, unit)
+}
+
+/// Reads the thumb inside a previously located scrollbar track.
+fn read_scrollbar_thumb(
+    image: &Screenshot,
+    track: Rect,
+    reference: u32,
+    unit: u32,
+) -> Option<Scrollbar> {
+    let Rect { left, right, top, bottom } = track;
+    let tolerance = (unit / 4).max(1);
     let center = u32::midpoint(left, right - 1);
     let mut sidebar_samples: Vec<_> = (top..bottom)
         .map(|y| image.pixel(reference, y)[0])
@@ -504,7 +633,7 @@ fn find_scrollbar(
     }
 
     Some(Scrollbar {
-        track: Rect { left, top, right, bottom },
+        track,
         thumb: Rect { left, top: thumb_top, right, bottom: thumb_bottom },
         at_top: thumb_top.abs_diff(top) <= tolerance,
         at_bottom: thumb_bottom.abs_diff(bottom) <= tolerance,
@@ -611,6 +740,21 @@ mod tests {
     }
 
     #[test]
+    fn limits_the_effect_of_an_oversized_title_word_box() {
+        let mut hotel = word("Hôtel", 1219, 337, 88);
+        hotel.height = 29;
+        let mut de = word("de", 1286, 320, 20);
+        de.height = 57;
+        let mut vente = word("vente", 1315, 342, 59);
+        vente.height = 13;
+
+        assert_eq!(
+            Rect::from_words(&hotel, &[&de, &vente]),
+            Rect { left: 1219, top: 334, right: 1374, bottom: 363 }
+        );
+    }
+
+    #[test]
     fn folds_accents_case_and_whitespace() {
         assert_eq!(normalize("  HO\u{0302}TEL\tDE\nVENTÉ "), "hotel de vente");
     }
@@ -694,9 +838,11 @@ mod tests {
                 image.pixels[y * 240 + x] = match y {
                     20..36 => [110, 110, 140],
                     36..50 => [36, 38, 57],
+                    127 if (24..70).contains(&x) => [120, 120, 150],
                     123..132 if (32..45).contains(&x) => [38, 40, 57],
                     50..180 if x < 82 => [58, 61, 88],
                     50..180 => [28, 29, 49],
+                    180 if x >= 82 => [28, 29, 49],
                     180 => [73, 76, 101],
                     _ => [58, 61, 88],
                 };

@@ -26,17 +26,18 @@ then run:
 
     just scanner::scan --output DP-2 --json
 
-The scanner seeks the top, then clicks the visibly unchecked boxes from one
-capture before scrolling and taking the next capture. Already-checked boxes
-and boxes with an uncertain state are left alone. Keep the HDV window and
-sidebar in place while the scanner clicks the boxes from the current frame.
+The scanner seeks the top, clicks visibly unchecked boxes in a batch, then
+captures the page again to verify selection before scrolling. It retries
+boxes still visibly unchecked once. If any checkbox state remains uncertain
+or unchecked, the scanner stops on that page.
 
 The JSON report lists the latest observed state of each category in discovery
-order. The `selection_attempts` field lists clicks sent successfully. A click
-can be confirmed only if a later capture still shows the category. The report
-also gives the stop reason. `reached_bottom` requires a confirmed top and bottom and at least
-one category in common between consecutive pages. A stalled scrollbar or a
-page without overlap ends the scan with a partial report.
+order. The `selection_attempts` field lists clicks sent successfully. The
+scanner processes and verifies the bottom page before stopping, even if the
+last scroll skipped overlapping categories. In that case it reports
+`no_page_overlap` because the scan may have missed categories in between.
+`reached_bottom` requires a confirmed top and bottom, overlapping pages,
+and verified selections.
 
 Category entries include the recognised name, label and checkbox bounds in
 screenshot pixels, checkbox state when readable, and mean OCR confidence.
