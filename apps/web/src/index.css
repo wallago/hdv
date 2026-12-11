@@ -29,7 +29,13 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  padding-bottom: 48px;
+}
+
+/* Header on top, then the tabs, then the pages filling the rest */
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
 }
 
 header {
@@ -40,6 +46,7 @@ header {
   align-items: center;
   gap: 8px;
   padding: max(8px, env(safe-area-inset-top)) 16px 8px;
+  flex: none;
   background: var(--bg);
   border-bottom: 1px solid var(--accent-bis);
 }
@@ -69,10 +76,60 @@ nav button:active {
   background: var(--accent-bis);
 }
 
-main {
-  padding: 8px 16px;
+main,
+.content {
+  padding: 8px 16px 48px;
   max-width: 720px;
   margin: 0 auto;
+}
+
+main.single {
+  overflow-y: auto;
+  width: 100%;
+}
+
+/* Page tabs, under the header */
+.tabs {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--accent-bis);
+}
+
+.tab {
+  flex: 1;
+  max-width: 160px;
+  padding: 6px 10px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+}
+
+.tab.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* Pages side by side, one screen wide each, snapping as they are swiped */
+.pager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.page {
+  flex: 0 0 100%;
+  overflow-y: auto;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
 }
 
 h2 {
@@ -357,4 +414,23 @@ input {
 .chip.toggle.on {
   color: var(--error);
   border-color: var(--error);
+}
+
+.tiles.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.plan {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+
+/* The buy list, numbered */
+ol {
+  margin: 0;
+  padding: 0 0 0 22px;
+}
+
+ol li.deal::marker {
+  color: var(--muted);
 }

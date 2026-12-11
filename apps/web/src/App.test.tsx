@@ -17,7 +17,9 @@ test("shows the deals once signed in, and hides them on sign out", async () => {
   fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "me@example.com" } });
   fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  expect(await screen.findByText("Bois Vermoulu")).toBeTruthy();
+  expect(await screen.findByRole("tab", { name: "Invest", selected: true })).toBeTruthy();
+  expect((await screen.findAllByText("Bois Vermoulu")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("list", { name: "What to buy" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
