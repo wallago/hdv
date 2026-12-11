@@ -1,4 +1,4 @@
-//! Command line entry point for `hdv`.
+//! Command line entry point for `hdv-sniffer`.
 
 use std::process::exit;
 

@@ -5,7 +5,7 @@ import { ago, Deals, kamas } from "./Deals";
 
 const names = async () => null;
 
-test("lists each deal with its numbers", async () => {
+test("lists each deal with its numbers and market trend", async () => {
   const backend = fakeBackend([deal()]);
   render(<Deals load={backend.deals} names={names} />);
   const [row] = await screen.findAllByRole("listitem");
@@ -65,7 +65,7 @@ test("shows a failed load", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe("permission denied for view deals");
 });
 
-test("formats like the game", () => {
+test("formats prices, timestamps, stability and trend", () => {
   expect(kamas(1_999_999)).toBe("1 999 999");
   expect(kamas(999.6)).toBe("1 000");
   const now = Date.parse("2026-12-07T12:00:00Z");

@@ -88,6 +88,20 @@ function DealRow({ deal, names }: { deal: Deal; names: NameLookup }) {
   );
 }
 
+/** Direction of the average over the latest week compared with the previous week. */
+export function trend(deal: Deal): string {
+  if (deal.trend === null) {
+    return "not enough history";
+  }
+  if (deal.trend > 0.03) {
+    return `rising ${percent(deal.trend)}`;
+  }
+  if (deal.trend < -0.03) {
+    return `falling ${percent(Math.abs(deal.trend))}`;
+  }
+  return "flat";
+}
+
 /** The best deals: lots priced under the average, most profit first. */
 export function Deals({
   load,

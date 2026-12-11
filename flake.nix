@@ -69,7 +69,7 @@
             wlrctl
           ];
 
-          # Builds the sniffer (the `hdv` command) with the same nightly as the dev shell
+          # Builds the Rust binaries with the same nightly as the dev shell
           # (it needs rustc 1.100).
           naersk' = pkgs.callPackage inputs.naersk {
             cargo = rust;
@@ -77,9 +77,16 @@
           };
 
           # ── Build helper ──────────────────────────────────────────
-          buildHdv =
+          buildSniffer =
             { release }:
-            pkgs.callPackage ./nix/hdv.nix {
+            pkgs.callPackage ./nix/hdv-sniffer.nix {
+              inherit naersk' release;
+              src = ./.;
+            };
+
+          buildScanner =
+            { release }:
+            pkgs.callPackage ./nix/hdv-scan.nix {
               inherit naersk' release;
               src = ./.;
             };
@@ -187,16 +194,18 @@
               };
           };
 
-          # ── Packages (nix build .#hdv / .#deals) ─────────────────
-          packages = rec {
-            hdv = buildHdv { release = true; };
-            hdv-debug = buildHdv { release = false; };
+          # ── Packages ──────────────────────────────────────────
+          packages = {
+            hdv-sniffer = buildSniffer { release = true; };
+            hdv-sniffer-debug = buildSniffer { release = false; };
+            hdv-scan = buildScanner { release = true; };
+            hdv-scan-debug = buildScanner { release = false; };
             deals = pkgs.callPackage ./nix/deals.nix { src = ./apps/web; };
-            default = hdv;
           };
 
           # ── Checks (nix flake check) ─────────────────────────────
-          checks.hdv = inputs.self.packages.${system}.hdv-debug;
+          checks.hdv-sniffer = inputs.self.packages.${system}.hdv-sniffer-debug;
+          checks.hdv-scan = inputs.self.packages.${system}.hdv-scan-debug;
         }
       )
     // {

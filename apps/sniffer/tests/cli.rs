@@ -3,10 +3,10 @@
 use std::process::{Command, Output};
 
 /// The crate's binary, built by `cargo test`.
-const BIN: &str = env!("CARGO_BIN_EXE_hdv");
+const BIN: &str = env!("CARGO_BIN_EXE_hdv-sniffer");
 
 /// What `--version` prints first.
-const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("hdv-sniffer ", env!("CARGO_PKG_VERSION"));
 
 /// Runs the crate's binary with `args` and returns what it printed.
 fn run(args: &[&str]) -> std::io::Result<Output> {
