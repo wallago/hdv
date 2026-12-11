@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.2 - 2026-12-11
+
+### 🚀 Features
+
+- *(web)* Show each item's price trend beside its deals  by @wallago in [#23](https://github.com/wallago/hdv/pull/23)
+- *(sniffer)* Store each item's daily average from its price history  by @wallago in [#19](https://github.com/wallago/hdv/pull/19)
+- *(web)* Look item names up on DofusDB first  by @wallago in [#17](https://github.com/wallago/hdv/pull/17)
+- *(sniffer)* [**breaking**] Name the binary hdv  by @wallago in [#13](https://github.com/wallago/hdv/pull/13)
+- *(nix)* Expose sniffer and deals packages with NixOS and home modules  by @wallago in [#11](https://github.com/wallago/hdv/pull/11)
+
+### 🐛 Bug Fixes
+
+- *(sniffer)* Stop reading look-alike lists as HDV prices  by @wallago in [#18](https://github.com/wallago/hdv/pull/18)
+- *(sniffer)* Find HDV prices whatever their field numbers  by @wallago in [#16](https://github.com/wallago/hdv/pull/16)
+- *(sniffer)* Log only prices and uploads at -v  by @wallago in [#15](https://github.com/wallago/hdv/pull/15)
+- *(sniffer)* Read HDV prices from renamed messages by their shape  by @wallago in [#14](https://github.com/wallago/hdv/pull/14)
+- *(nix)* Pin the deals app's pnpm dependency hash  by @wallago in [#12](https://github.com/wallago/hdv/pull/12)
+
+### 🎨 Styling
+
+- *(web)* Match the todo and skimmer apps' look  by @wallago in [#22](https://github.com/wallago/hdv/pull/22)
+
+
+## New Contributors
+* @dependabot[bot] made their first contribution in [#1](https://github.com/wallago/hdv/pull/1)
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.1...v0.1.2
+
 ## 0.1.1 - 2026-12-08
 
 ### 🚀 Features
