@@ -202,7 +202,8 @@ fn read_entries(body: &[Field], named: &[u64]) -> Vec<ItemPrices> {
         .collect()
 }
 
-/// One day of an item's price history: its average price that day.
+/// One day of an item's price history: its average price that day, and how
+/// many units sold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DayAverage {
     /// The item's id.
@@ -211,6 +212,8 @@ pub(crate) struct DayAverage {
     pub(crate) day: i64,
     /// Average price per unit that day.
     pub(crate) price: u64,
+    /// Units sold in the whole HDV that day, as the game's chart counts them.
+    pub(crate) sold: u64,
 }
 
 /// Fewest days a list needs to pass for a price history.
@@ -222,8 +225,9 @@ const MIN_DAYS: usize = 2;
 /// sub-message per day, and others per hour, each
 /// `{ 1: sold, 2: average price, 3: item, 4: "2026-11-09T23:29:22Z" }`.
 /// The daily list is the longest one whose dates fall on distinct days, all
-/// for the same item. In each entry the item is the integer every entry
-/// shares, and the price is the last other integer.
+/// for the same item. In each entry the item is the last integer every entry
+/// shares; of the two others, the first is the units sold and the second the
+/// price.
 pub(crate) fn history(fields: &[Field]) -> Vec<Found<DayAverage>> {
     typed(fields)
         .into_iter()
@@ -243,38 +247,155 @@ pub(crate) fn history(fields: &[Field]) -> Vec<Found<DayAverage>> {
         .collect()
 }
 
-/// Reads `entries` as one item's daily history, if they are one.
-fn daily(entries: &[&[Field]]) -> Option<Vec<DayAverage>> {
-    if entries.len() < MIN_DAYS {
-        return None;
-    }
+/// One entry of a price history: when, units sold, average price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Entry {
+    /// The entry's timestamp, in milliseconds since the Unix epoch.
+    at: i64,
+    /// Units sold.
+    sold: u64,
+    /// Average price per unit.
+    price: u64,
+}
+
+/// Reads `entries` as one item's history list: the item they share, and
+/// each entry. In each entry the item is the last integer every entry
+/// shares; of the two others, the first is the units sold and the second
+/// the price.
+fn entries(entries: &[&[Field]]) -> Option<(u64, Vec<Entry>)> {
     let first: Vec<u64> = varints(entries.first()?).collect();
+    // The item comes last: sold counts can match across a short list too.
     let item = first
         .iter()
         .copied()
-        .find(|n| entries.iter().all(|entry| varints(entry).any(|m| m == *n)))?;
-    let mut days = Vec::with_capacity(entries.len());
+        .rfind(|n| entries.iter().all(|entry| varints(entry).any(|m| m == *n)))?;
+    let mut read = Vec::with_capacity(entries.len());
     for entry in entries {
-        let numbers: Vec<u64> = varints(entry).collect();
+        let mut numbers: Vec<u64> = varints(entry).collect();
         if numbers.len() != 3 {
             return None;
         }
-        let price = numbers.iter().copied().rfind(|n| *n != item)?;
-        let day = entry.iter().find_map(|field| match &field.value {
-            Value::Text(text) => utc_noon(text),
+        let at = numbers.iter().rposition(|n| *n == item)?;
+        numbers.remove(at);
+        let (&sold, &price) = (numbers.first()?, numbers.get(1)?);
+        let at = entry.iter().find_map(|field| match &field.value {
+            Value::Text(text) => utc_millis(text),
             _ => None,
         })?;
-        days.push(DayAverage { item, day, price });
+        read.push(Entry { at, sold, price });
     }
-    let mut distinct: Vec<i64> = days.iter().map(|day| day.day).collect();
-    distinct.sort_unstable();
-    distinct.dedup();
-    (distinct.len() == days.len()).then_some(days)
+    Some((item, read))
 }
 
-/// Noon UTC of the date that `text` (`2026-11-09T23:29:22.68Z`) starts
-/// with, in milliseconds since the Unix epoch.
-fn utc_noon(text: &str) -> Option<i64> {
+/// Whether `values` are all different.
+fn distinct(mut values: Vec<i64>) -> bool {
+    let len = values.len();
+    values.sort_unstable();
+    values.dedup();
+    values.len() == len
+}
+
+/// Reads `list` as one item's daily history, if it is one.
+fn daily(list: &[&[Field]]) -> Option<Vec<DayAverage>> {
+    if list.len() < MIN_DAYS {
+        return None;
+    }
+    let (item, read) = entries(list)?;
+    let days: Vec<DayAverage> = read
+        .iter()
+        .map(|entry| DayAverage {
+            item,
+            day: entry.at.div_euclid(DAY) * DAY + DAY / 2,
+            price: entry.price,
+            sold: entry.sold,
+        })
+        .collect();
+    distinct(days.iter().map(|day| day.day).collect()).then_some(days)
+}
+
+/// One hour of an item's sales, from its price chart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HourSales {
+    /// The item's id.
+    pub(crate) item: u64,
+    /// Start of that hour, in milliseconds since the Unix epoch.
+    pub(crate) hour: i64,
+    /// Average price per unit that hour.
+    pub(crate) price: u64,
+    /// Units sold that hour in the whole HDV.
+    pub(crate) sold: u64,
+}
+
+/// Milliseconds in an hour.
+const HOUR: i64 = 3_600_000;
+
+/// Milliseconds in a day.
+const DAY: i64 = 24 * HOUR;
+
+/// Longest span an hourly list covers: a day, with some slack.
+const MAX_HOURS_SPAN: i64 = 26 * HOUR;
+
+/// Reads the hourly sales of every item price history inside `fields`.
+///
+/// Next to the daily list, the chart sends one entry per hour with sales
+/// over about the last day, shaped like the daily ones. It is the longest
+/// other list of at least two entries that fall in distinct hours within a
+/// day. (A single entry, the 7-day total, comes first.)
+pub(crate) fn hourly(fields: &[Field]) -> Vec<Found<HourSales>> {
+    typed(fields)
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let mut numbers: Vec<u32> = body.iter().map(|field| field.number).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            let lists: Vec<Vec<&[Field]>> = numbers
+                .into_iter()
+                .map(|number| messages(body, number).collect())
+                .collect();
+            // The daily list, as `history` picks it.
+            let days = lists
+                .iter()
+                .enumerate()
+                .filter_map(|(index, list)| daily(list).map(|read| (index, read.len())))
+                .max_by_key(|(_, len)| *len)
+                .map(|(index, _)| index);
+            let items = lists
+                .iter()
+                .enumerate()
+                .filter(|(index, list)| list.len() >= 2 && Some(*index) != days)
+                .filter_map(|(_, list)| hours(list))
+                .max_by_key(Vec::len)?;
+            Some(Found {
+                name: name.to_owned(),
+                items,
+            })
+        })
+        .collect()
+}
+
+/// Reads `list` as one item's hourly sales, if it is that.
+fn hours(list: &[&[Field]]) -> Option<Vec<HourSales>> {
+    let (item, read) = entries(list)?;
+    let earliest = read.iter().map(|entry| entry.at).min()?;
+    let latest = read.iter().map(|entry| entry.at).max()?;
+    if latest - earliest > MAX_HOURS_SPAN {
+        return None;
+    }
+    let hours: Vec<HourSales> = read
+        .iter()
+        .map(|entry| HourSales {
+            item,
+            hour: entry.at.div_euclid(HOUR) * HOUR,
+            price: entry.price,
+            sold: entry.sold,
+        })
+        .collect();
+    distinct(hours.iter().map(|hour| hour.hour).collect()).then_some(hours)
+}
+
+/// `text` (`2026-11-09T23:29:22.68Z`, UTC) in milliseconds since the Unix
+/// epoch, to the second.
+fn utc_millis(text: &str) -> Option<i64> {
     let date = text.get(..10)?;
     if text.as_bytes().get(10) != Some(&b'T') {
         return None;
@@ -286,6 +407,13 @@ fn utc_noon(text: &str) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
+    let mut time = text.get(11..19)?.split(':');
+    let hours: i64 = time.next()?.parse().ok()?;
+    let minutes: i64 = time.next()?.parse().ok()?;
+    let seconds: i64 = time.next()?.parse().ok()?;
+    if !(0..24).contains(&hours) || !(0..60).contains(&minutes) || !(0..61).contains(&seconds) {
+        return None;
+    }
     // Days since 1970-01-01, from Howard Hinnant's `days_from_civil`.
     let shifted = if month <= 2 { year - 1 } else { year };
     let era = shifted.div_euclid(400);
@@ -293,7 +421,13 @@ fn utc_noon(text: &str) -> Option<i64> {
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
-    Some(days * 86_400_000 + 43_200_000)
+    Some(days * DAY + ((hours * 60 + minutes) * 60 + seconds) * 1000)
+}
+
+/// Noon UTC of the day of `text`, in milliseconds since the Unix epoch.
+#[cfg(test)]
+fn utc_noon(text: &str) -> Option<i64> {
+    utc_millis(text).map(|at| at.div_euclid(DAY) * DAY + DAY / 2)
 }
 
 /// Every plain integer directly in `fields`.
@@ -584,16 +718,49 @@ mod tests {
                     DayAverage {
                         item: 16211,
                         day: utc_noon("2026-11-09T00:00:00Z").unwrap(),
-                        price: 7299
+                        price: 7299,
+                        sold: 917
                     },
                     DayAverage {
                         item: 16211,
                         day: utc_noon("2026-12-08T00:00:00Z").unwrap(),
-                        price: 9898
+                        price: 9898,
+                        sold: 194
                     },
                 ]
             }]
         );
+    }
+
+    #[test]
+    fn reads_the_hourly_sales() {
+        let fields = decode(&captured_ivo()).unwrap();
+        assert_eq!(
+            hourly(&fields),
+            vec![Found {
+                name: "ivo".to_owned(),
+                items: vec![
+                    HourSales {
+                        item: 16211,
+                        hour: utc_millis("2026-12-08T15:00:00Z").unwrap(),
+                        price: 9983,
+                        sold: 7
+                    },
+                    HourSales {
+                        item: 16211,
+                        hour: utc_millis("2026-12-08T16:00:00Z").unwrap(),
+                        price: 9993,
+                        sold: 40
+                    },
+                ]
+            }]
+        );
+    }
+
+    #[test]
+    fn reads_timestamps_to_the_second() {
+        assert_eq!(utc_millis("1970-01-02T01:02:03.5Z"), Some(DAY + 3_723_000));
+        assert_eq!(utc_millis("2026-12-08"), None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Backend, Deal, ItemTrend } from "./deals";
+import type { Backend, Move } from "./moves";
 
 /**
  * The `kamas` Supabase project. The publishable key is meant to ship in the
@@ -8,13 +8,7 @@ import type { Backend, Deal, ItemTrend } from "./deals";
 const SUPABASE_URL = "https://kphqqjsdrjmjnpkhjoih.supabase.co";
 const SUPABASE_KEY = "sb_publishable_bkgIBJa9Vi7zblC8ks3XzQ_qq6CaXAa";
 
-/** How many deals to show at most. */
-const LIMIT = 100;
-
-/** How many market movers to show at most. */
-const MOVERS = 10;
-
-/** The real backend: Supabase Auth and the `deals` and `trends` views. */
+/** The real backend: Supabase Auth and the `moves` function. */
 export function supabaseBackend(): Backend {
   const client = createClient(SUPABASE_URL, SUPABASE_KEY);
   return {
@@ -35,31 +29,16 @@ export function supabaseBackend(): Backend {
     async signOut() {
       await client.auth.signOut();
     },
-    async deals(minMargin) {
-      const { data, error } = await client
-        .from("deals")
-        .select("*")
-        .gte("margin", minMargin)
-        .order("profit", { ascending: false })
-        .limit(LIMIT)
-        .overrideTypes<Deal[], { merge: false }>();
+    async moves(budget, strategy, maxHours) {
+      const { data, error } = await client.rpc("moves", {
+        budget: Math.round(budget),
+        strategy,
+        max_hours: maxHours,
+      });
       if (error !== null) {
         throw new Error(error.message);
       }
-      return data;
-    },
-    async movers(direction) {
-      const { data, error } = await client
-        .from("trends")
-        .select("*")
-        .eq("trend", direction)
-        .order("week_change", { ascending: direction === "falling" })
-        .limit(MOVERS)
-        .overrideTypes<ItemTrend[], { merge: false }>();
-      if (error !== null) {
-        throw new Error(error.message);
-      }
-      return data;
+      return (data ?? []) as Move[];
     },
   };
 }

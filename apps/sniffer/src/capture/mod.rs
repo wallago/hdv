@@ -36,7 +36,7 @@ use self::{
 };
 use crate::{
     prelude::*,
-    upload::{Averages, Lot, Record},
+    upload::{Averages, Lot, PriceDay, Record, SalesHour},
 };
 
 /// How long to nap when no packet is waiting, before checking again (and
@@ -376,15 +376,36 @@ impl Sniffer {
             };
             self.stats.history += found.items.len();
             tracing::info!(
-                "HDV item {} history: {} days, average {} on the last one",
+                "HDV item {} history: {} days, average {} and {} sold on the last one",
                 first.item,
                 found.items.len(),
-                last.price
+                last.price,
+                last.sold
             );
             for day in &found.items {
-                self.record(Record::Averages(Averages {
-                    at: day.day,
-                    items: vec![(day.item, day.price)],
+                self.record(Record::Day(PriceDay {
+                    item: day.item,
+                    day: day.day,
+                    price: day.price,
+                    sold: day.sold,
+                }));
+            }
+        }
+        for found in hdv::hourly(fields) {
+            let sold: u64 = found.items.iter().map(|hour| hour.sold).sum();
+            if let Some(first) = found.items.first() {
+                tracing::info!(
+                    "HDV item {} sales: {sold} sold over the last {} hours with sales",
+                    first.item,
+                    found.items.len()
+                );
+            }
+            for hour in found.items {
+                self.record(Record::Hour(SalesHour {
+                    item: hour.item,
+                    hour: hour.hour,
+                    price: hour.price,
+                    sold: hour.sold,
                 }));
             }
         }
