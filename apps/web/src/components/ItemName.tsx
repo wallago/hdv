@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { NameLookup } from "../deals";
+import type { NameLookup } from "../moves";
 
 /** An item's name, or its id until (or unless) the name is found. */
 export function ItemName({ itemId, lookup }: { itemId: number; lookup: NameLookup }) {
