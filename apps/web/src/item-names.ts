@@ -1,4 +1,4 @@
-import type { NameLookup } from "./deals";
+import type { NameLookup } from "./moves";
 
 /** DofusDB's public API: one item by its game id, names in every language. */
 const DOFUSDB = "https://api.dofusdb.fr/items";

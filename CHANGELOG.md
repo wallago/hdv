@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.5 - 2026-12-14
+
+### 🚀 Features
+
+- Best move and All moves, ranked by observed sales  by @wallago in [#35](https://github.com/wallago/hdv/pull/35)
+- Hdv nix packages  by @wallago in [#34](https://github.com/wallago/hdv/pull/34)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.4...v0.1.5
+
 ## 0.1.4 - 2026-12-11
 
 ### 🚀 Features

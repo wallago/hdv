@@ -1,7 +1,7 @@
-import type { Backend, Deal, Direction, ItemTrend } from "./deals";
+import type { Backend, Move, Strategy } from "./moves";
 
-/** A deal on Bois Vermoulu: ×100 at 100 000, average 1 222. */
-export function deal(overrides: Partial<Deal> = {}): Deal {
+/** A move on Bois Vermoulu: 2 lots of 100 at 100 000, resold at 1 222. */
+export function move(overrides: Partial<Move> = {}): Move {
   return {
     item_id: 16487,
     item_type: 38,
@@ -9,51 +9,38 @@ export function deal(overrides: Partial<Deal> = {}): Deal {
     lot_size: 100,
     lot_price: 100_000,
     unit_price: 1000,
-    average_price: 1222,
-    profit: 19_756,
-    margin: 0.1976,
-    average_days: 7,
-    average_spread: 0.02,
-    trend: "flat",
-    week_change: 0.004,
-    month_change: -0.01,
-    volatility: 0.02,
+    max_unit_price: 1140,
+    sell_price: 1222,
+    unit_profit: 197.6,
+    roi: 0.1976,
+    lots: 2,
+    quantity: 200,
+    invest: 200_000,
+    profit: 39_512,
+    sold_per_day: 900,
+    sales_days: 7,
+    sell_hours: 26.7,
+    liquidity: "high",
+    volatility: 0.04,
+    risk: "stable",
+    confidence: 1,
     history: [1230, 1215, 1222],
+    score: 30_000,
+    fits: true,
     ...overrides,
   };
 }
 
-/** Bois Vermoulu rising 8% a week, average 1 222. */
-export function trend(overrides: Partial<ItemTrend> = {}): ItemTrend {
-  return {
-    item_id: 16487,
-    average_price: 1222,
-    days: 21,
-    trend: "rising",
-    week_change: 0.083,
-    month_change: 0.12,
-    volatility: 0.06,
-    history: [1000, 1100, 1222],
-    ...overrides,
-  };
-}
+/** One call to `moves`: its budget, strategy and longest selling time. */
+export type MovesCall = [number, Strategy, number];
 
-/**
- * A backend held in memory: `deals` and `trends` are served to whoever signs
- * in with "secret".
- */
-export function fakeBackend(
-  deals: Deal[],
-  signedIn = false,
-  trends: ItemTrend[] = [],
-): Backend & { calls: number[]; directions: Direction[] } {
+/** A backend held in memory: `moves` are served to whoever signs in with "secret". */
+export function fakeBackend(moves: Move[], signedIn = false): Backend & { calls: MovesCall[] } {
   let listener: ((signedIn: boolean) => void) | null = null;
   let state = signedIn;
-  const calls: number[] = [];
-  const directions: Direction[] = [];
+  const calls: MovesCall[] = [];
   return {
     calls,
-    directions,
     signedIn: async () => state,
     onAuthChange(next) {
       listener = next;
@@ -73,13 +60,9 @@ export function fakeBackend(
       state = false;
       listener?.(false);
     },
-    async deals(minMargin) {
-      calls.push(minMargin);
-      return deals.filter((deal) => deal.margin >= minMargin);
-    },
-    async movers(direction) {
-      directions.push(direction);
-      return trends.filter((item) => item.trend === direction);
+    async moves(budget, strategy, maxHours) {
+      calls.push([budget, strategy, maxHours]);
+      return moves;
     },
   };
 }
