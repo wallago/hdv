@@ -100,6 +100,19 @@ pub(crate) struct Averages {
     pub(crate) items: Vec<(u64, u64)>,
 }
 
+/// One day of an item's price history, from its HDV chart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PriceDay {
+    /// Item id.
+    pub(crate) item: u64,
+    /// Noon UTC of that day, in milliseconds since the Unix epoch.
+    pub(crate) day: i64,
+    /// Average price per unit that day.
+    pub(crate) price: u64,
+    /// Units sold that day in the whole HDV.
+    pub(crate) sold: u64,
+}
+
 /// One thing read off the wire, to store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Record {
@@ -107,6 +120,8 @@ pub(crate) enum Record {
     Lot(Lot),
     /// The average price table.
     Averages(Averages),
+    /// A day of an item's price history.
+    Day(PriceDay),
 }
 
 /// What one call to `ingest` stores.
@@ -116,12 +131,16 @@ pub(crate) struct Batch {
     pub(crate) lots: Vec<Lot>,
     /// Average price tables.
     pub(crate) averages: Vec<Averages>,
+    /// Days of item price history; missing from batches saved by older
+    /// versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) days: Vec<PriceDay>,
 }
 
 impl Batch {
     /// Whether there's nothing to send.
     fn is_empty(&self) -> bool {
-        self.lots.is_empty() && self.averages.is_empty()
+        self.lots.is_empty() && self.averages.is_empty() && self.days.is_empty()
     }
 
     /// Adds one record.
@@ -129,6 +148,7 @@ impl Batch {
         match record {
             Record::Lot(lot) => self.lots.push(lot),
             Record::Averages(averages) => self.averages.push(averages),
+            Record::Day(day) => self.days.push(day),
         }
     }
 }
@@ -203,9 +223,10 @@ impl<S: Sink> Uploader<S> {
                 match self.sink.send(&batch) {
                     Ok(()) => {
                         tracing::info!(
-                            "Uploaded {} lot prices and {} average tables",
+                            "Uploaded {} lot prices, {} average tables and {} days of history",
                             batch.lots.len(),
-                            batch.averages.len()
+                            batch.averages.len(),
+                            batch.days.len()
                         );
                         continue;
                     }
@@ -353,11 +374,24 @@ mod tests {
                 at: 1_765_120_000_000,
                 items: vec![(16487, 1222)],
             }],
+            days: vec![PriceDay {
+                item: 16211,
+                day: 1_765_195_200_000,
+                price: 9898,
+                sold: 194,
+            }],
         };
         assert_eq!(
             serde_json::to_string(&batch)?,
-            r#"{"lots":[{"at":1765120000000,"item":16487,"kind":38,"prices":[999,11662,167659,0]}],"averages":[{"at":1765120000000,"items":[[16487,1222]]}]}"#
+            r#"{"lots":[{"at":1765120000000,"item":16487,"kind":38,"prices":[999,11662,167659,0]}],"averages":[{"at":1765120000000,"items":[[16487,1222]]}],"days":[{"item":16211,"day":1765195200000,"price":9898,"sold":194}]}"#
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_batches_saved_before_days() -> std::result::Result<(), serde_json::Error> {
+        let batch: Batch = serde_json::from_str(r#"{"lots":[],"averages":[]}"#)?;
+        assert_eq!(batch.days, Vec::<PriceDay>::new());
         Ok(())
     }
 
@@ -388,6 +422,7 @@ mod tests {
         uploader.flush(Batch {
             lots: vec![lot(1)],
             averages: Vec::new(),
+            days: Vec::new(),
         });
         assert!(script.stored.borrow().is_empty());
         assert_eq!(read_pending(&path).len(), 1);
@@ -395,6 +430,7 @@ mod tests {
         uploader.flush(Batch {
             lots: vec![lot(2)],
             averages: Vec::new(),
+            days: Vec::new(),
         });
         let items: Vec<u64> = script
             .stored
@@ -414,6 +450,7 @@ mod tests {
         let three = [lot(1), lot(2), lot(3)].map(|lot| Batch {
             lots: vec![lot],
             averages: Vec::new(),
+            days: Vec::new(),
         });
         assert!(write_pending(&path, &three[..2]).is_ok());
         script.answers.borrow_mut().extend([true, false]);

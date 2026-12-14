@@ -202,7 +202,8 @@ fn read_entries(body: &[Field], named: &[u64]) -> Vec<ItemPrices> {
         .collect()
 }
 
-/// One day of an item's price history: its average price that day.
+/// One day of an item's price history: its average price that day, and how
+/// many units sold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DayAverage {
     /// The item's id.
@@ -211,6 +212,8 @@ pub(crate) struct DayAverage {
     pub(crate) day: i64,
     /// Average price per unit that day.
     pub(crate) price: u64,
+    /// Units sold in the whole HDV that day, as the game's chart counts them.
+    pub(crate) sold: u64,
 }
 
 /// Fewest days a list needs to pass for a price history.
@@ -222,8 +225,9 @@ const MIN_DAYS: usize = 2;
 /// sub-message per day, and others per hour, each
 /// `{ 1: sold, 2: average price, 3: item, 4: "2026-11-09T23:29:22Z" }`.
 /// The daily list is the longest one whose dates fall on distinct days, all
-/// for the same item. In each entry the item is the integer every entry
-/// shares, and the price is the last other integer.
+/// for the same item. In each entry the item is the last integer every entry
+/// shares; of the two others, the first is the units sold and the second the
+/// price.
 pub(crate) fn history(fields: &[Field]) -> Vec<Found<DayAverage>> {
     typed(fields)
         .into_iter()
@@ -249,22 +253,30 @@ fn daily(entries: &[&[Field]]) -> Option<Vec<DayAverage>> {
         return None;
     }
     let first: Vec<u64> = varints(entries.first()?).collect();
+    // The item comes last: sold counts can match across a short list too.
     let item = first
         .iter()
         .copied()
-        .find(|n| entries.iter().all(|entry| varints(entry).any(|m| m == *n)))?;
+        .rfind(|n| entries.iter().all(|entry| varints(entry).any(|m| m == *n)))?;
     let mut days = Vec::with_capacity(entries.len());
     for entry in entries {
-        let numbers: Vec<u64> = varints(entry).collect();
+        let mut numbers: Vec<u64> = varints(entry).collect();
         if numbers.len() != 3 {
             return None;
         }
-        let price = numbers.iter().copied().rfind(|n| *n != item)?;
+        let at = numbers.iter().rposition(|n| *n == item)?;
+        numbers.remove(at);
+        let (&sold, &price) = (numbers.first()?, numbers.get(1)?);
         let day = entry.iter().find_map(|field| match &field.value {
             Value::Text(text) => utc_noon(text),
             _ => None,
         })?;
-        days.push(DayAverage { item, day, price });
+        days.push(DayAverage {
+            item,
+            day,
+            price,
+            sold,
+        });
     }
     let mut distinct: Vec<i64> = days.iter().map(|day| day.day).collect();
     distinct.sort_unstable();
@@ -584,12 +596,14 @@ mod tests {
                     DayAverage {
                         item: 16211,
                         day: utc_noon("2026-11-09T00:00:00Z").unwrap(),
-                        price: 7299
+                        price: 7299,
+                        sold: 917
                     },
                     DayAverage {
                         item: 16211,
                         day: utc_noon("2026-12-08T00:00:00Z").unwrap(),
-                        price: 9898
+                        price: 9898,
+                        sold: 194
                     },
                 ]
             }]
