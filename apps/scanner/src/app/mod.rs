@@ -15,7 +15,9 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     }
 
     let output = args.output.as_deref().ok_or_else(|| {
-        Error::Input("choose --output <NAME>, --list-outputs, or --list-windows".to_string())
+        Error::Input(
+            "use --output <NAME> with --scan-item or --check-categories, or use --list-outputs or --list-windows".to_string()
+        )
     })?;
     let mut interface = LiveCategoryInterface {
         args,
@@ -27,20 +29,14 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     if args.scan_items {
         return print_visible_items(&interface).await;
     }
-    let report = scan::traversal::scan(&mut interface).await?;
+    let report = scan::traversal::scan(&mut interface, args.top).await?;
 
-    if args.json {
-        let output = serde_json::to_string_pretty(&report)
-            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
-        println!("{output}");
-    } else {
-        for category in report.categories {
-            println!("{}", category.name);
-        }
-        let stop = serde_json::to_value(report.stop)
-            .map_err(|error| Error::Ocr(format!("could not encode stop reason: {error}")))?;
-        println!("Category scan ended ({})", stop.as_str().unwrap_or_default());
+    for category in report.categories {
+        println!("{}", category.name);
     }
+    let stop = serde_json::to_value(report.stop)
+        .map_err(|error| Error::Ocr(format!("could not encode stop reason: {error}")))?;
+    println!("Category scan ended ({})", stop.as_str().unwrap_or_default());
     Ok(())
 }
 
@@ -72,39 +68,54 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
         point: (u32::midpoint(region.left, region.right), u32::midpoint(region.top, region.bottom)),
         pixels: image.dimensions(),
     };
-    let mut at_top = false;
-    for _ in 0..256 {
-        let (next, moved) = advance_item_results(interface, &panel, &wheel_target, &image, true).await?;
-        image = next;
-        if !moved {
-            at_top = true;
-            break;
+    if args.top {
+        let mut at_top = false;
+        for _ in 0..256 {
+            let (next, moved) =
+                advance_item_results(interface, &panel, &wheel_target, &image, true).await?;
+            image = next;
+            if !moved {
+                at_top = true;
+                break;
+            }
         }
-    }
-    if !at_top {
-        return Err(Error::Input("could not rewind the item results to the top".to_string()));
+        if !at_top {
+            return Err(Error::Input("could not rewind the item results to the top".to_string()));
+        }
     }
 
     let mut items = Vec::new();
     let mut visited = HashSet::new();
+    let mut unverified = HashSet::new();
     let mut complete = false;
     let mut chart_cache = None;
+    let chart_output = match scan::capture::output_geometry(&args.niri_tool, interface.output).await {
+        Ok(output) => Some(output),
+        Err(error) => {
+            tracing::debug!(%error, "Using full-output chart captures");
+            None
+        }
+    };
     for _ in 0..10_000 {
         let page = scan::items::recognize(
             &image, region, unit, &args.ocr_tool, &args.language,
         ).await?;
         let visible_names = page.iter().map(|item| {
-            let mark = if visited.contains(&item.visit_key()) { 'x' } else { ' ' };
+            let key = item.visit_key();
+            let mark = if visited.contains(&key) { 'x' } else if unverified.contains(&key) { '?' } else { ' ' };
             format!("[{mark}] {}", item.name)
         }).collect::<Vec<_>>().join("\n");
         tracing::info!("New item page\n{visible_names}");
         let first_visit = items.len();
         for mut item in page {
             let key = item.visit_key();
-            if visited.contains(&key) {
+            if visited.contains(&key) || unverified.contains(&key) {
                 continue;
             }
-            visit_item(interface, &panel, &mut item, image.dimensions(), &mut chart_cache).await?;
+            let confirmed = visit_item(
+                interface, &panel, &mut item, image.dimensions(), &mut chart_cache,
+                chart_output.as_ref(),
+            ).await?;
             tracing::debug!(
                 item = %item.name,
                 category = %item.category,
@@ -112,17 +123,24 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
                 chart_visited = item.chart_visited,
                 "Finished item visit"
             );
-            visited.insert(key);
+            if confirmed {
+                visited.insert(key);
+            } else {
+                unverified.insert(key);
+            }
             items.push(item);
         }
 
         let checked_names = items[first_visit..].iter()
-            .map(|item| format!("[x] {}", item.name))
+            .map(|item| {
+                let mark = if unverified.contains(&item.visit_key()) { '?' } else { 'x' };
+                format!("[{mark}] {}", item.name)
+            })
             .collect::<Vec<_>>().join("\n");
         if checked_names.is_empty() {
             tracing::info!("Scrolling after a page with no new visits");
         } else {
-            tracing::info!("Item visits completed before scrolling\n{checked_names}");
+            tracing::info!("Item results before scrolling\n{checked_names}");
         }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let before = scan::hdv::Screenshot::decode(&png)?;
@@ -137,15 +155,15 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     if !complete {
         return Err(Error::Input("item scan reached its page limit before the bottom".to_string()));
     }
-    if args.json {
-        let output = serde_json::to_string_pretty(&items)
-            .map_err(|error| Error::Ocr(format!("could not encode JSON: {error}")))?;
-        println!("{output}");
-    } else {
-        for item in items {
-            let chart = if item.chart_visited { "chart visited" } else { "no chart detected" };
-            println!("{} ({}) — {chart}", item.name, item.category);
-        }
+    for item in items {
+        let chart = if unverified.contains(&item.visit_key()) {
+            "item detail unverified"
+        } else if item.chart_visited {
+            "chart visited"
+        } else {
+            "no chart detected"
+        };
+        println!("{} ({}) — {chart}", item.name, item.category);
     }
     Ok(())
 }
@@ -207,7 +225,8 @@ async fn visit_item(
     item: &mut scan::items::ItemRow,
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
-) -> Result<()> {
+    chart_output: Option<&scan::capture::OutputInfo>,
+) -> Result<bool> {
     let args = interface.args;
     let row = item.bounds;
     let target = scan::pointer::Target {
@@ -220,26 +239,67 @@ async fn visit_item(
     let output = interface.output.to_string();
     tracing::info!("Open item: {}", item.name);
     tracing::debug!(point = ?target.point, "Item click target");
+    let click_point = target.point;
     tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
         .await
         .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
-    let current = scan::hdv::Screenshot::decode(&png)?;
-    panel.observe(&current)?;
-    item.chart_button = scan::items::chart_button(
-        &current,
-        panel.region,
-        panel.results,
-        panel.title,
-        &args.ocr_tool,
-        &args.language,
-    ).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut retried = false;
+    let chart_pixels = loop {
+        let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+        let current = scan::hdv::Screenshot::decode(&png)?;
+        panel.observe(&current)?;
+        match scan::items::chart_button(
+            &current,
+            panel.region,
+            panel.results,
+            panel.title,
+            &args.ocr_tool,
+            &args.language,
+        ).await {
+            Ok(scan::items::ChartButton::Confirmed(button)) => {
+                item.chart_button = button;
+                break current.dimensions();
+            }
+            Ok(scan::items::ChartButton::Unconfirmed { crop, text }) => {
+                if retried {
+                    log_unverified_item(&item.name, click_point, &crop, &text);
+                    return Ok(false);
+                }
+                retried = true;
+                tracing::debug!(item = %item.name, "Retrying item detail capture");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    };
     if let Some(point) = item.chart_button {
-        visit_item_chart(interface, panel, point, current.dimensions(), chart_cache).await?;
+        visit_item_chart(
+            interface, panel, point, chart_pixels, chart_cache, chart_output, &item.name,
+        ).await?;
         item.chart_visited = true;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Saves the exact failed OCR crop and reports the unverified item.
+fn log_unverified_item(item: &str, point: (u32, u32), crop: &[u8], text: &str) {
+    use std::{fs::OpenOptions, io::Write as _, os::unix::fs::OpenOptionsExt as _};
+
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "hdv-scan-detail-{}-{timestamp}.pgm",
+        std::process::id()
+    ));
+    match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)
+        .and_then(|mut file| file.write_all(crop))
+    {
+        Ok(()) => tracing::warn!(item, ?point, crop = %path.display(), ocr = ?text, "Item detail unverified"),
+        Err(error) => tracing::warn!(item, ?point, ocr = ?text, %error, "Item detail unverified and crop could not be saved"),
+    }
 }
 
 /// Visits one chart and confirms HDV is visible again before the next item.
@@ -249,18 +309,78 @@ async fn visit_item_chart(
     point: (u32, u32),
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
+    chart_output: Option<&scan::capture::OutputInfo>,
+    item_name: &str,
 ) -> Result<()> {
     click_chart_target(interface.output, point, pixels).await?;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let args = interface.args;
-    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
-    let chart = scan::hdv::Screenshot::decode(&png)?;
-    let close = scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache).await?;
-    click_chart_target(interface.output, close, chart.dimensions()).await?;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let regional_close = if let Some(saved) = chart_cache.as_ref() {
+        match saved.regional_close(&args.capture_tool).await {
+            Ok(close) => close,
+            Err(error) => {
+                tracing::debug!(%error, "Chart header capture failed");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let close_target = if let Some(close) = regional_close {
+        tracing::debug!("Confirmed the chart from its header crop");
+        scan::pointer::Target { point: close, pixels }
+    } else {
+        let mut retried = false;
+        let close_target = loop {
+            let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+            let chart = scan::hdv::Screenshot::decode(&png)?;
+            match scan::items::chart_close(
+                &chart, &args.ocr_tool, &args.language, chart_cache,
+            ).await {
+                Ok(close) => break scan::pointer::Target {
+                    point: close,
+                    pixels: chart.dimensions(),
+                },
+                Err(Error::Ocr(message))
+                    if message == "could not confirm the Cours du marché window" =>
+                {
+                    if retried {
+                        return Err(Error::Ocr(format!("{message} for '{item_name}' after clicking {point:?}")));
+                    }
+                    retried = true;
+                    tracing::debug!(item = %item_name, ?point, "Retrying chart open confirmation");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        if let (Some(saved), Some(output)) = (chart_cache.as_mut(), chart_output)
+            && let Err(error) = saved.remember_header(&args.capture_tool, output).await
+        {
+            tracing::debug!(%error, "Could not cache the chart header crop");
+        }
+        close_target
+    };
+    click_chart_target(interface.output, close_target.point, close_target.pixels).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
+    if let Some(saved) = chart_cache.as_ref() {
+        match saved.header_disappeared(&args.capture_tool).await {
+            Ok(true) => {
+                tracing::debug!("Confirmed chart closure from its header crop");
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(error) => tracing::debug!(%error, "Chart closure crop capture failed"),
+        }
+    }
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let live_hdv = scan::hdv::Screenshot::decode(&png)?;
+    if let Some(saved) = chart_cache.as_ref()
+        && saved.matches(&live_hdv)?
+    {
+        return Err(Error::Ocr("the market chart remained open after clicking its close button".to_string()));
+    }
     panel.observe(&live_hdv)?;
     Ok(())
 }

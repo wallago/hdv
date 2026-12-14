@@ -35,7 +35,7 @@ pub(crate) trait CategoryInterface {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Stop {
-    /// Confirmed both ends and observed overlapping pages in between.
+    /// Reached the bottom with verified selections and overlapping pages.
     ReachedBottom,
     /// The initial frame had no recognised scrollbar.
     UnknownStart,
@@ -77,10 +77,10 @@ impl Report {
     }
 }
 
-/// Finds the top, then scans to the bottom using fresh live observations.
-pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Report> {
+/// Scans to the bottom, rewinding first when requested.
+pub(crate) async fn scan(interface: &mut impl CategoryInterface, top: bool) -> Result<Report> {
     let mut page = interface.observe().await?;
-    if let Some(stop) = seek_top(interface, &mut page).await? {
+    if top && let Some(stop) = seek_top(interface, &mut page).await? {
         return Ok(Report::empty(stop));
     }
 
@@ -96,9 +96,24 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface) -> Result<Repor
         if overlap_missing && !position.at_bottom {
             return Ok(report.stopped(Stop::NoPageOverlap));
         }
+        let visible_names = page.categories.iter().map(|category| {
+            let mark = match category.checked {
+                Some(true) => 'x',
+                Some(false) => ' ',
+                None => '?',
+            };
+            format!("[{mark}] {}", category.name)
+        }).collect::<Vec<_>>().join("\n");
+        tracing::info!("New category page\n{visible_names}");
         let selection_stop =
             verify_page_selection(interface, &mut page, position, &mut report.selection_attempts)
                 .await?;
+        if selection_stop.is_none() && !overlap_missing && !position.at_bottom && step < MAX_STEPS {
+            let checked_names = page.categories.iter()
+                .map(|category| format!("[x] {}", category.name))
+                .collect::<Vec<_>>().join("\n");
+            tracing::info!("Category selections verified before scrolling\n{checked_names}");
+        }
         previous_keys = keys;
         for category in page.categories {
             let key = normalize(&category.name);
@@ -196,6 +211,7 @@ async fn select_page(
         if clicked.len() > MAX_CLICKS_PER_PAGE {
             return Err(Error::Ocr("too many unchecked categories in one frame".to_string()));
         }
+        tracing::info!("Select category: {}", category.name);
         tracing::debug!(
             category = %category.name,
             checkbox = ?category.checkbox,
@@ -315,11 +331,28 @@ mod tests {
             ].into(),
             input: Vec::new(),
         };
-        let report = scan(&mut interface).await?;
+        let report = scan(&mut interface, true).await?;
         let names = report.categories.iter().map(|cat| cat.name.as_str()).collect::<Vec<_>>();
         assert_eq!(names, ["Aile", " ecorce ", "Fruit"]);
         assert_eq!(report.stop, Stop::ReachedBottom);
         assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn starts_at_the_current_page_without_rewinding() -> Result<()> {
+        let mut interface = Mock {
+            frames: [
+                Ok(page(&["Écorce", "Fruit"], 20, false)),
+                Ok(page(&["Fruit", "Galet"], 40, true)),
+            ].into(),
+            input: Vec::new(),
+        };
+        let report = scan(&mut interface, false).await?;
+        let names = report.categories.iter().map(|cat| cat.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["Écorce", "Fruit", "Galet"]);
+        assert_eq!(report.stop, Stop::ReachedBottom);
+        assert_eq!(interface.input, [Input::Scroll(Direction::Down)]);
         Ok(())
     }
 
@@ -337,7 +370,7 @@ mod tests {
                 ].into(),
                 input: Vec::new(),
             };
-            let report = scan(&mut interface).await?;
+            let report = scan(&mut interface, true).await?;
             assert_eq!(report.stop, expected);
             assert_eq!(report.categories.len(), 1);
             assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
@@ -355,7 +388,7 @@ mod tests {
             ].into(),
             input: Vec::new(),
         };
-        let result = scan(&mut interface).await;
+        let result = scan(&mut interface, true).await;
         assert!(result.is_err_and(|error| error.to_string().contains("HDV panel")));
         assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
     }
@@ -392,7 +425,7 @@ mod tests {
             input: Vec::new(),
         };
 
-        let report = scan(&mut interface).await?;
+        let report = scan(&mut interface, true).await?;
         assert_eq!(report.stop, Stop::ReachedBottom);
         assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Fleur", "Fleur"]);
         assert!(report.categories.iter().all(|category| category.checked == Some(true)));
@@ -426,7 +459,7 @@ mod tests {
             input: Vec::new(),
         };
 
-        let report = scan(&mut interface).await?;
+        let report = scan(&mut interface, true).await?;
         assert_eq!(report.stop, Stop::NoPageOverlap);
         assert_eq!(report.selection_attempts, ["Fleur"]);
         assert_eq!(report.categories[1].checked, Some(true));
@@ -451,7 +484,7 @@ mod tests {
             input: Vec::new(),
         };
 
-        let report = scan(&mut interface).await?;
+        let report = scan(&mut interface, true).await?;
         assert_eq!(report.stop, Stop::ReachedBottom);
         assert_eq!(report.categories[0].checked, Some(true));
         assert_eq!(report.selection_attempts, ["Œil"]);
@@ -479,7 +512,7 @@ mod tests {
         }
         interface.frames.push_back(Ok(unreadable));
 
-        let report = scan(&mut interface).await?;
+        let report = scan(&mut interface, true).await?;
         assert_eq!(report.stop, Stop::SelectionUnverified);
         assert_eq!(report.categories[0].checked, None);
         assert_eq!(interface.input, [Input::Scroll(Direction::Up)]);

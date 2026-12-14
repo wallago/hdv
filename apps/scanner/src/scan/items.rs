@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::{
     prelude::*,
     scan::{
+        capture,
         hdv::{Rect, Screenshot, TitleAnchor, luminance, normalize, title_seam},
         ocr,
         types::OcrLine,
@@ -58,21 +59,17 @@ pub(crate) async fn recognize(
     if rows.is_empty() {
         return Err(Error::Ocr("no complete item cards found in the HDV results pane".to_string()));
     }
-    let crop = image.grayscale_crop(region)?;
+    let text_region = item_text_region(region);
+    let crop = image.grayscale_crop(text_region)?;
     let result = ocr::recognize(program, language, &crop).await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        if let Some(item) = item_from_lines(&result.lines, region, row) {
+        if let Some(item) = item_from_lines(&result.lines, text_region, row) {
             items.push(item);
             continue;
         }
 
-        let width = row.right - row.left;
-        let text_region = Rect {
-            left: row.left + width / 9,
-            right: row.left + width / 2,
-            ..row
-        };
+        let text_region = item_text_region(row);
         tracing::debug!(?row, "Retrying item OCR on the card text column");
         let crop = image.grayscale_crop(text_region)?;
         let result = ocr::recognize(program, language, &crop).await?;
@@ -119,10 +116,20 @@ fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
     rows
 }
 
+/// Limits OCR to the shared name and category column between the icon and level.
+fn item_text_region(region: Rect) -> Rect {
+    let width = region.right - region.left;
+    Rect {
+        left: region.left + width * 7 / 50,
+        right: region.left + width / 2,
+        ..region
+    }
+}
+
 /// Builds an item from the name lines and the final category line.
 fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> {
-    let width = row.right - row.left;
-    let name_column = row.left + width / 9..row.left + width / 2;
+    let text_region = item_text_region(row);
+    let name_column = text_region.left..text_region.right;
     let mut text_rows = Vec::new();
 
     for line in lines {
@@ -158,6 +165,19 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
     Some(ItemRow { name, category, bounds: row, chart_button: None, chart_visited: false })
 }
 
+/// Result of inspecting the item detail panel.
+pub(crate) enum ChartButton {
+    /// The price row was confirmed, with or without a chart button.
+    Confirmed(Option<(u32, u32)>),
+    /// The price row could not be recognized.
+    Unconfirmed {
+        /// Exact grayscale image passed to Tesseract.
+        crop: Vec<u8>,
+        /// Text returned by Tesseract.
+        text: String,
+    },
+}
+
 /// Finds the chart icon to the right of the price label in the item detail panel.
 pub(crate) async fn chart_button(
     image: &Screenshot,
@@ -166,7 +186,7 @@ pub(crate) async fn chart_button(
     title: TitleAnchor,
     program: &str,
     language: &str,
-) -> Result<Option<(u32, u32)>> {
+) -> Result<ChartButton> {
     let (width, height) = image.dimensions();
     let unit = title.bottom - title.top;
     let detail = Rect {
@@ -181,8 +201,10 @@ pub(crate) async fn chart_button(
 
     let crop = image.grayscale_crop(detail)?;
     let result = ocr::recognize(program, language, &crop).await?;
-    let price = price_label(&result.lines, detail)
-        .ok_or_else(|| Error::Ocr("could not confirm the opened item detail panel".to_string()))?;
+    let Some(price) = price_label(&result.lines, detail) else {
+        let text = result.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n");
+        return Ok(ChartButton::Unconfirmed { crop, text });
+    };
     let center_y = u32::midpoint(price.top, price.bottom);
     let span = (unit * 3 / 4).clamp(7, 20);
     let left = price.right.saturating_add(unit / 2);
@@ -212,7 +234,7 @@ pub(crate) async fn chart_button(
             }
         }
     }
-    Ok(button)
+    Ok(ChartButton::Confirmed(button))
 }
 
 /// Locates the `Prix moyen` label independently of the price amount.
@@ -273,11 +295,76 @@ pub(crate) struct CachedChart {
     title_pixels: Vec<u8>,
     dimensions: (u32, u32),
     close: (u32, u32),
+    header: Option<ChartHeader>,
+}
+
+/// Reference image captured through the same logical region as later samples.
+struct ChartHeader {
+    geometry: String,
+    pixels: Vec<u8>,
 }
 
 impl CachedChart {
+    /// Records a regional reference after full-output chart detection succeeds.
+    pub(crate) async fn remember_header(
+        &mut self,
+        program: &str,
+        output: &capture::OutputInfo,
+    ) -> Result<()> {
+        self.header = None;
+        let (width, height) = self.dimensions;
+        let (x, y) = self.close;
+        let pad = (self.title.bottom - self.title.top).max(4);
+        let region = Rect {
+            left: self.title.left.min(x).saturating_sub(pad),
+            top: self.title.top.min(y).saturating_sub(pad),
+            right: self.title.right.max(x).saturating_add(pad).min(width),
+            bottom: self.title.bottom.max(y).saturating_add(pad).min(height),
+        };
+        let Some(geometry) = output.region_geometry(region, self.dimensions) else {
+            return Ok(());
+        };
+        let pixels = capture_header(program, &geometry).await?;
+        if pixels.contains(&0) {
+            self.header = Some(ChartHeader { geometry, pixels });
+        }
+        Ok(())
+    }
+
+    /// Checks the header strip and returns the saved X when it matches.
+    pub(crate) async fn regional_close(&self, program: &str) -> Result<Option<(u32, u32)>> {
+        let Some(header) = &self.header else {
+            return Ok(None);
+        };
+        let current = capture_header(program, &header.geometry).await?;
+        if current.len() != header.pixels.len() {
+            return Ok(None);
+        }
+        let ink = header.pixels.iter().filter(|&&pixel| pixel == 0).count();
+        let changed = header.pixels.iter().zip(&current)
+            .filter(|&(before, after)| before != after)
+            .count();
+        Ok((changed <= ink / 4).then_some(self.close))
+    }
+
+    /// Checks whether the chart disappeared from its confirmed location.
+    pub(crate) async fn header_disappeared(&self, program: &str) -> Result<bool> {
+        let Some(header) = &self.header else {
+            return Ok(false);
+        };
+        let current = capture_header(program, &header.geometry).await?;
+        if current.len() != header.pixels.len() {
+            return Ok(false);
+        }
+        let ink = header.pixels.iter().filter(|&&pixel| pixel == 0).count();
+        let missing = header.pixels.iter().zip(&current)
+            .filter(|&(&before, &after)| before == 0 && after != 0)
+            .count();
+        Ok(missing > ink / 2)
+    }
+
     /// Checks the saved title and close glyph on a fresh capture.
-    fn matches(&self, image: &Screenshot) -> Result<bool> {
+    pub(crate) fn matches(&self, image: &Screenshot) -> Result<bool> {
         if self.dimensions != image.dimensions() {
             return Ok(false);
         }
@@ -291,6 +378,14 @@ impl CachedChart {
         Ok(ink > 0 && changed <= ink / 4
             && cross_score(x, y, arm, |x, y| luminance(image.pixel(x, y)) >= 130) >= 3 * arm)
     }
+}
+
+/// Captures and masks just the chart header strip.
+async fn capture_header(program: &str, geometry: &str) -> Result<Vec<u8>> {
+    let png = capture::capture_region(program, geometry).await?;
+    let image = Screenshot::decode(&png)?;
+    let (right, bottom) = image.dimensions();
+    image.masked_title_crop(Rect { left: 0, top: 0, right, bottom })
 }
 
 /// Confirms the chart window and returns the center of its close glyph.
@@ -344,6 +439,7 @@ pub(crate) async fn chart_close(
         title_pixels: image.masked_title_crop(title)?,
         dimensions: image.dimensions(),
         close,
+        header: None,
     });
     Ok(close)
 }
@@ -477,6 +573,7 @@ mod tests {
         let crop = Rect { left: 200, top: 100, right: 700, bottom: 600 };
         let row = Rect { left: 200, top: 150, right: 700, bottom: 225 };
         let lines = [
+            line("I", 120, 120),
             line("Aile de Larve", 140, 120),
             line("de Koutoulou", 140, 148),
             line("Aile", 140, 186),
