@@ -469,3 +469,88 @@ ol li.deal::marker {
 li.deal.slow {
   opacity: 0.6;
 }
+
+/* A move as a plan: buy, sell, wait, then the result */
+li.move {
+  margin: 10px 0;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--accent-bis);
+  border-radius: 12px;
+  list-style: none;
+}
+
+li.move.slow {
+  opacity: 0.6;
+}
+
+.steps {
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.steps > div {
+  display: flex;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.steps dd {
+  margin: 0;
+}
+
+.step {
+  flex: none;
+  width: 44px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  padding-top: 3px;
+}
+
+.result {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px 0 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--accent-bis);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.result .profit {
+  font-size: 20px;
+}
+
+.result small {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+ol:has(> li.move) {
+  padding-left: 0;
+}
+
+li.move .name {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.num {
+  white-space: nowrap;
+}
+
+.note {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.note.up,
+.note.steady {
+  color: var(--accent);
+}

@@ -62,9 +62,9 @@ export function BestMove({
         ))}
       </ol>
       <p className="hint">
-        Best first, until the budget runs out. Buy lots while they cost at most the "pay ≤" price
-        per unit: only the cheapest one is known. Sales are counted by the game's price chart;
-        selling times assume you get a fifth of them. Profits are after the 2% listing tax.
+        Best first, until the budget runs out. Only the cheapest lot of each item is known: stop
+        buying when lots cost more than the card says. Sales are counted by the game's price chart;
+        selling times assume you get a fifth of them. Profits are after the 2% listing fee.
       </p>
     </section>
   );
