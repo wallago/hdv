@@ -29,8 +29,11 @@ test("shows the best move once signed in, and hides it on sign out", async () =>
   expect(await screen.findByRole("tab", { name: "Best move", selected: true })).toBeTruthy();
   const best = await screen.findByRole("list", { name: "Best moves" });
   expect(await within(best).findByText("Bois Vermoulu")).toBeTruthy();
-  expect(within(best).getByText("Buy 1 × 100 for 100 000")).toBeTruthy();
-  expect(within(best).getByText("+19 756")).toBeTruthy();
+  const card = within(best).getByRole("listitem");
+  expect(card.textContent).toContain("Buy1 lot of ×100 for 100 000 kamas");
+  expect(card.textContent).toContain("Stop if a lot costs more than 114 000 (1 140 each)");
+  expect(card.textContent).toContain("Put them back on sale as ×100 at ~122 200");
+  expect(card.textContent).toContain("Profit once all sold+19 756 kamas");
 
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
@@ -60,7 +63,7 @@ test("lists every move, slow and unsure ones on demand", async () => {
   expect(
     within(screen.getByRole("list", { name: "All moves" })).getAllByRole("listitem"),
   ).toHaveLength(2);
-  expect(screen.getByText("slower than your limit")).toBeTruthy();
+  expect(screen.getByText("Slower than the time you chose.")).toBeTruthy();
 });
 
 test("says when nothing can be trusted yet", async () => {
