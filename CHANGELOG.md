@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6 - 2026-12-15
+
+### 🚀 Features
+
+- *(web)* Show each move as buy, sell and wait steps  by @wallago in [#38](https://github.com/wallago/hdv/pull/38)
+- Hdv scanner cli  by @wallago in [#37](https://github.com/wallago/hdv/pull/37)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.5...v0.1.6
+
 ## 0.1.5 - 2026-12-14
 
 ### 🚀 Features
