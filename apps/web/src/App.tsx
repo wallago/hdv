@@ -27,7 +27,7 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
 
   const refresh = useCallback(() => {
     setError(null);
-    api
+    return api
       .moves(choice.budget, choice.strategy, choice.maxHours)
       .then(setMoves)
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Failed"));
@@ -35,7 +35,7 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
 
   useEffect(() => {
     if (signedIn) {
-      refresh();
+      void refresh();
     }
   }, [signedIn, refresh]);
 
@@ -61,7 +61,7 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
         <h1 className="title">HDV moves</h1>
         {signedIn && (
           <nav>
-            <button type="button" onClick={refresh}>
+            <button type="button" onClick={() => void refresh()}>
               Refresh
             </button>
             <button type="button" onClick={() => api.signOut()}>
@@ -79,6 +79,7 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
         <>
           <Settings choice={choice} onChange={choose} />
           <Pager
+            onRefresh={refresh}
             pages={[
               {
                 title: "Best move",
