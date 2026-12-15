@@ -1,6 +1,6 @@
 [package]
 name = "hdv-scan"
-version = "0.1.5"
+version = "0.1.7"
 description = "Live Dofus HDV category scanner."
 authors = ["wallago"]
 license = "MIT OR Apache-2.0"
