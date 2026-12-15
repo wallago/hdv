@@ -128,6 +128,7 @@ main.single {
 .page {
   flex: 0 0 100%;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   scroll-snap-align: start;
   scroll-snap-stop: always;
 }
@@ -553,4 +554,15 @@ li.move .name {
 .note.up,
 .note.steady {
   color: var(--accent);
+}
+
+/* Pull to refresh, above the page */
+.pull {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  padding-bottom: 6px;
+  font-size: 13px;
+  color: var(--muted);
 }
