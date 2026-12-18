@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Pager } from "./Pager";
 
@@ -18,7 +18,34 @@ test("opens on the first page, and switches on a tab tap", () => {
   expect(screen.getByRole("tab", { name: "Best move", selected: false })).toBeTruthy();
 });
 
-test("refreshes when a page is pulled down far enough and let go", async () => {
+/** A finger going from (x, y) to (x + dx, y + dy) on `target`, then lifted. */
+function drag(target: HTMLElement, x: number, y: number, dx: number, dy: number) {
+  fireEvent.touchStart(target, { touches: [{ clientX: x, clientY: y }] });
+  for (let step = 1; step <= 4; step += 1) {
+    fireEvent.touchMove(target, {
+      touches: [{ clientX: x + (dx * step) / 4, clientY: y + (dy * step) / 4 }],
+    });
+  }
+  fireEvent.touchEnd(target, { touches: [] });
+}
+
+test("refreshes on a long pull down from the top of a page", async () => {
+  let refreshed = 0;
+  render(
+    <Pager
+      onRefresh={async () => {
+        refreshed += 1;
+      }}
+      pages={[{ title: "Best move", content: <p>Buy list</p> }]}
+    />,
+  );
+  drag(screen.getByRole("tabpanel", { name: "Best move" }), 200, 100, 0, 200);
+  expect(refreshed).toBe(1);
+  expect(screen.getByText("Refreshing…")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
+});
+
+test("leaves a short pull, a scroll up and a sideways swipe alone", () => {
   let refreshed = 0;
   render(
     <Pager
@@ -29,17 +56,8 @@ test("refreshes when a page is pulled down far enough and let go", async () => {
     />,
   );
   const page = screen.getByRole("tabpanel", { name: "Best move" });
-
-  fireEvent.touchStart(page, { touches: [{ clientY: 100 }] });
-  fireEvent.touchMove(page, { touches: [{ clientY: 150 }] });
-  expect(screen.getByRole("status").textContent).toBe("Pull to refresh");
-  fireEvent.touchEnd(page);
+  drag(page, 200, 100, 0, 60);
+  drag(page, 200, 400, 0, -250);
+  drag(page, 300, 200, -200, 40);
   expect(refreshed).toBe(0);
-
-  fireEvent.touchStart(page, { touches: [{ clientY: 100 }] });
-  fireEvent.touchMove(page, { touches: [{ clientY: 300 }] });
-  expect(screen.getByRole("status").textContent).toBe("Release to refresh");
-  fireEvent.touchEnd(page);
-  expect(refreshed).toBe(1);
-  expect(await screen.findByText("Buy list")).toBeTruthy();
 });

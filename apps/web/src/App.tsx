@@ -61,9 +61,6 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
         <h1 className="title">HDV moves</h1>
         {signedIn && (
           <nav>
-            <button type="button" onClick={() => void refresh()}>
-              Refresh
-            </button>
             <button type="button" onClick={() => api.signOut()}>
               Sign out
             </button>
