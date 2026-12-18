@@ -1,4 +1,11 @@
-import { type ReactNode, type TouchEvent, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type TouchEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 /** One page: its tab's title and what it shows. */
 export interface Page {
@@ -8,70 +15,103 @@ export interface Page {
   content: ReactNode;
 }
 
-/** How far to pull down, in CSS pixels, before letting go refreshes. */
-export const PULL_TO_REFRESH = 70;
+/** How far, in px, the spinner has to be pulled to refresh on release. */
+export const PULL_TO_REFRESH = 72;
 
-/** How much the page follows the finger while pulling. */
-const RESISTANCE = 0.5;
+/** The furthest the spinner goes, in px, however far the finger does. */
+const MAX_PULL = 110;
 
-/** Where a pull to refresh stands. */
-type Pull = { state: "idle" } | { state: "pulling"; distance: number } | { state: "refreshing" };
+/** How long the spinner turns at least, in ms, so a quick answer still shows. */
+const MIN_SPIN_MS = 500;
 
-/** What the pull indicator says. */
-function pullLabel(pull: Pull): string {
-  if (pull.state === "refreshing") {
-    return "Refreshing…";
-  }
-  if (pull.state === "pulling" && pull.distance >= PULL_TO_REFRESH) {
-    return "Release to refresh";
-  }
-  return "Pull to refresh";
+/** Where a touch started, and whether it was found to pull the page down. */
+interface Start {
+  /** Where the finger went down, across. */
+  x: number;
+  /** Where the finger went down, down. */
+  y: number;
+  /** Down (true), sideways or up (false), or not moved far enough to tell (null). */
+  pulling: boolean | null;
 }
 
 /**
  * Pages side by side: swipe between them, or tap their tabs. With
- * `onRefresh`, pulling a page down from its top and letting go refreshes,
- * as in phone apps.
+ * `onRefresh`, pulling a page down from its top refreshes, as phone apps do:
+ * a spinner drops under the header and follows the finger, and past a point,
+ * letting go refreshes. A sideways swipe or a scroll is left alone.
  */
 export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => Promise<unknown> }) {
   const [current, setCurrent] = useState(0);
-  const [pull, setPull] = useState<Pull>({ state: "idle" });
-  const start = useRef<number | null>(null);
+  const [pull, setPull] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const start = useRef<Start | null>(null);
   const track = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const onTouchStart = (event: TouchEvent<HTMLDivElement>) => {
     const touch = event.touches[0];
     start.current =
-      onRefresh && pull.state === "idle" && event.currentTarget.scrollTop <= 0 && touch
-        ? touch.clientY
+      onRefresh &&
+      !refreshing &&
+      touch &&
+      event.touches.length === 1 &&
+      event.currentTarget.scrollTop <= 0
+        ? { x: touch.clientX, y: touch.clientY, pulling: null }
         : null;
   };
 
   const onTouchMove = (event: TouchEvent<HTMLDivElement>) => {
+    const from = start.current;
     const touch = event.touches[0];
-    if (start.current === null || !touch) {
+    if (from === null || !touch) {
       return;
     }
-    const distance = (touch.clientY - start.current) * RESISTANCE;
-    setPull(distance > 0 ? { state: "pulling", distance } : { state: "idle" });
+    const dx = touch.clientX - from.x;
+    const dy = touch.clientY - from.y;
+    if (from.pulling === null && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      from.pulling = dy > 0 && dy > Math.abs(dx);
+    }
+    if (from.pulling) {
+      // The further it goes, the harder it pulls.
+      setPull(Math.max(0, Math.min(MAX_PULL, dy * 0.5)));
+    }
   };
 
   const onTouchEnd = () => {
+    const pulled = start.current?.pulling ? pull : 0;
     start.current = null;
-    if (onRefresh && pull.state === "pulling" && pull.distance >= PULL_TO_REFRESH) {
-      setPull({ state: "refreshing" });
-      onRefresh().finally(() => setPull({ state: "idle" }));
-    } else if (pull.state === "pulling") {
-      setPull({ state: "idle" });
+    setPull(0);
+    if (onRefresh && pulled >= PULL_TO_REFRESH) {
+      setRefreshing(true);
+      const spun = new Promise((resolve) => setTimeout(resolve, MIN_SPIN_MS));
+      Promise.allSettled([onRefresh(), spun]).then(() => {
+        if (mounted.current) {
+          setRefreshing(false);
+        }
+      });
     }
   };
 
-  const height =
-    pull.state === "pulling"
-      ? Math.min(pull.distance, PULL_TO_REFRESH * 1.5)
-      : pull.state === "refreshing"
-        ? PULL_TO_REFRESH / 2
-        : 0;
+  const shown = refreshing ? PULL_TO_REFRESH : pull;
+  const spinner: CSSProperties = {
+    transform: `translateY(${shown}px) rotate(${refreshing ? 0 : (pull / PULL_TO_REFRESH) * 270}deg)`,
+    opacity: refreshing ? 1 : Math.min(1, pull / PULL_TO_REFRESH),
+  };
+  const spinnerClass = [
+    "pull",
+    refreshing ? "refreshing" : "",
+    pull > 0 ? "dragging" : "",
+    pull >= PULL_TO_REFRESH ? "ready" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const go = (index: number) => {
     setCurrent(index);
@@ -88,6 +128,18 @@ export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => P
 
   return (
     <>
+      {onRefresh && (
+        <>
+          <div className={spinnerClass} style={spinner} aria-hidden="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" />
+            </svg>
+          </div>
+          <span className="sr-only" aria-live="polite">
+            {refreshing ? "Refreshing…" : ""}
+          </span>
+        </>
+      )}
       <div className="tabs" role="tablist">
         {pages.map((page, index) => (
           <button
@@ -115,12 +167,8 @@ export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => P
             onTouchStart={onTouchStart}
             onTouchMove={onTouchMove}
             onTouchEnd={onTouchEnd}
+            onTouchCancel={onTouchEnd}
           >
-            {index === current && pull.state !== "idle" && (
-              <div className="pull" style={{ height }} role="status">
-                {pullLabel(pull)}
-              </div>
-            )}
             <div className="content">{page.content}</div>
           </div>
         ))}
