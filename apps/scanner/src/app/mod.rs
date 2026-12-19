@@ -145,12 +145,13 @@ async fn probe_items(
     let unit = panel.title.bottom - panel.title.top;
     let mut page =
         scan::items::recognize(image, panel.results, unit, &args.ocr_tool, &args.language).await?;
+    tracing::debug!(?page, "Probe rows before first click");
     let (first, rest) = page
         .split_first_mut()
         .ok_or_else(|| Error::Ocr("No item to probe".into()))?;
     let index = scan::items::next_probe_row(first, rest)
         .ok_or_else(|| Error::Ocr("Probe needs two distinct visible items".into()))?;
-    let wanted = rest[index].visit_key();
+    tracing::info!(preferred = %rest[index].name, "Planned second probe item");
     let mut cache = None;
     let one = visit_item(
         interface,
@@ -174,12 +175,12 @@ async fn probe_items(
         &args.language,
     )
     .await?;
-    let second = rows
-        .iter_mut()
-        .find(|row| row.bounds.top >= first.bounds.bottom && row.visit_key() == wanted)
-        .ok_or_else(|| {
-            Error::Ocr("Second probe item moved or disappeared. Stopped after one click".into())
-        })?;
+    tracing::debug!(?rows, "Probe rows after first click");
+    let selected = scan::items::resolve_probe_row(first, rest, &rows).ok_or_else(|| {
+        Error::Ocr("No distinct item below the first row matched both captures. See -vv for both row lists".into())
+    })?;
+    let second = &mut rows[selected];
+    tracing::info!(item = %second.name, bounds = ?second.bounds, "Selected second probe item");
     let two = visit_item(
         interface,
         panel,

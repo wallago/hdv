@@ -36,6 +36,25 @@ pub(crate) fn next_probe_row(first: &ItemRow, page: &[ItemRow]) -> Option<usize>
     })
 }
 
+/// Prefer the original second item, then another known name at its current position.
+/// A category OCR change alone should never prevent the second click.
+pub(crate) fn resolve_probe_row(
+    first: &ItemRow,
+    original: &[ItemRow],
+    current: &[ItemRow],
+) -> Option<usize> {
+    let first_name = first.visit_key().0;
+    original.iter().find_map(|prior| {
+        let name = prior.visit_key().0;
+        if name.is_empty() || name == first_name || prior.bounds.top < first.bounds.bottom {
+            return None;
+        }
+        current
+            .iter()
+            .position(|row| row.bounds.top >= first.bounds.bottom && row.visit_key().0 == name)
+    })
+}
+
 /// Captures the results column containing item icons and names.
 pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
     let width = region.right - region.left;
@@ -579,6 +598,39 @@ mod tests {
             next_probe_row(&first, &[duplicate, second, row("Ferrite")]),
             Some(1)
         );
+    }
+
+    fn below(name: &str, top: u32) -> ItemRow {
+        let mut item = row(name);
+        item.bounds.top = top;
+        item.bounds.bottom = top + 1;
+        item
+    }
+
+    #[test]
+    fn probe_tolerates_category_noise_and_uses_fresh_positions() {
+        let first = row("Kobalite");
+        let original = [below("Kouartz", 2), below("Ferrite", 4)];
+        let mut moved = below("Kouartz", 6);
+        moved.category = "Fru1t".into();
+        assert_eq!(
+            resolve_probe_row(&first, &original, &[below("Ferrite", 4), moved]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn probe_uses_another_known_item_when_second_is_unreadable() {
+        let first = row("Kobalite");
+        let original = [below("Kouartz", 2), below("Ferrite", 4)];
+        let current = [
+            row("Kouartz"),
+            below("Kobalite", 2),
+            below("Unknown", 4),
+            below("Ferrite", 6),
+        ];
+        assert_eq!(resolve_probe_row(&first, &original, &current), Some(3));
+        assert_eq!(resolve_probe_row(&first, &original, &current[..3]), None);
     }
 
     #[test]
