@@ -61,30 +61,30 @@ enum Action {
     Move,
     /// Wheel notches.
     Scroll(i32),
-    /// Number of left clicks on the item row.
-    Item(u8),
 }
 
-/// Keep one virtual pointer alive through movement and both button transitions.
+/// Position the pointer once and let wlrctl send the item clicks.
 pub(crate) fn open_item(game: &Game, target: Target, single: bool) -> Result<()> {
-    move_pointer(game, target, Action::Item(if single { 1 } else { 2 }))
+    move_pointer(game, target, Action::Move)?;
+    item_sequence(
+        single,
+        |button| click_at_pointer(game, button),
+        thread::sleep,
+    )
 }
 
-/// Separate down and up by several game frames. Always release before checking focus again.
+/// Allow the item highlight to settle. Stop immediately if a click fails.
 fn item_sequence(
-    count: u8,
-    mut check: impl FnMut() -> Result<()>,
-    mut button: impl FnMut(wl_pointer::ButtonState) -> Result<()>,
+    single: bool,
+    mut click: impl FnMut(&str) -> Result<()>,
     mut wait: impl FnMut(Duration),
 ) -> Result<()> {
-    for index in 0..count {
-        wait(Duration::from_millis(if index == 0 { 60 } else { 80 }));
-        check()?;
-        button(wl_pointer::ButtonState::Pressed)?;
-        wait(Duration::from_millis(50));
-        button(wl_pointer::ButtonState::Released)?;
+    wait(Duration::from_millis(60));
+    if !single {
+        click("right")?;
+        wait(Duration::from_millis(80));
     }
-    Ok(())
+    click("left")
 }
 
 /// Wayland timestamps use a wrapping millisecond counter with an arbitrary origin.
@@ -107,19 +107,19 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
     if settle_ms != 0 {
         thread::sleep(Duration::from_millis(settle_ms));
     }
-    click_at_pointer(game)
+    click_at_pointer(game, "left")
 }
 
 /// Recheck focus before a single control click.
-fn click_at_pointer(game: &Game) -> Result<()> {
+fn click_at_pointer(game: &Game, button: &str) -> Result<()> {
     game.check()?;
-    tracing::debug!("Running wlrctl pointer click left");
+    tracing::debug!("Running wlrctl pointer click {button}");
     let result = Command::new("wlrctl")
-        .args(["pointer", "click", "left"])
+        .args(["pointer", "click", button])
         .output()
         .map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
-                Error::Input("checkbox selection requires wlrctl on PATH".to_string())
+                Error::Input("clicking requires wlrctl on PATH".to_string())
             } else {
                 Error::Io(error)
             }
@@ -206,27 +206,8 @@ fn move_pointer(game: &Game, target: Target, action: Action) -> Result<()> {
         pointer.frame();
     }
     queue.roundtrip(&mut state).map_err(wayland_error)?;
-    let result = if let Action::Item(count) = action {
-        // Linux input-event-codes.h BTN_LEFT.
-        const BTN_LEFT: u32 = 0x110;
-        tracing::info!(?target.point, count, hold_ms = 50, "Sending Wayland item clicks");
-        item_sequence(
-            count,
-            || game.check(),
-            |button| {
-                pointer.button(timestamp(), BTN_LEFT, button);
-                pointer.frame();
-                queue.roundtrip(&mut state).map_err(wayland_error)?;
-                tracing::debug!(?button, "Wayland item button acknowledged");
-                Ok(())
-            },
-            thread::sleep,
-        )
-    } else {
-        Ok(())
-    };
     pointer.destroy();
-    result
+    Ok(())
 }
 
 /// Metadata needed to match a Wayland output to its Niri connector name.
@@ -287,51 +268,37 @@ fn wayland_error(error: impl Display) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use wl_pointer::ButtonState::{Pressed, Released};
-
     use super::*;
 
     #[test]
-    fn held_clicks_have_distinct_press_and_release_events() -> Result<()> {
-        for count in [1, 2] {
+    fn item_click_order() -> Result<()> {
+        for (single, expected) in [(false, &["right", "left"][..]), (true, &["left"][..])] {
             let mut events = Vec::new();
-            let mut waits = Vec::new();
             item_sequence(
-                count,
-                || Ok(()),
+                single,
                 |button| {
-                    events.push(button);
+                    events.push(button.to_owned());
                     Ok(())
                 },
-                |delay| waits.push(delay.as_millis()),
+                |_| {},
             )?;
-            assert_eq!(events, [Pressed, Released].repeat(usize::from(count)));
-            assert_eq!(waits, [60, 50, 80, 50][..usize::from(count) * 2]);
+            assert_eq!(events, expected);
         }
         Ok(())
     }
 
     #[test]
-    fn losing_focus_between_clicks_skips_second_press() {
-        let mut checks = 0;
+    fn failed_right_click_cancels_left_click() {
         let mut events = Vec::new();
         let result = item_sequence(
-            2,
-            || {
-                checks += 1;
-                if checks == 1 {
-                    Ok(())
-                } else {
-                    Err(Error::Input("focus lost".into()))
-                }
-            },
+            false,
             |button| {
-                events.push(button);
-                Ok(())
+                events.push(button.to_owned());
+                Err(Error::Input("focus lost".into()))
             },
             |_| {},
         );
         assert!(result.is_err());
-        assert_eq!(events, [Pressed, Released]);
+        assert_eq!(events, ["right"]);
     }
 }

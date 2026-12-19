@@ -8,16 +8,15 @@ inside the sidebar.
 
 - Niri with the Wayland virtual pointer protocol enabled.
 - `grim` for output capture.
-- `wlrctl` on `PATH` for left-clicking category checkboxes.
+- `wlrctl` on `PATH` for item and control clicks.
 - Tesseract with the French and English language data (`fra` and `eng`).
 
 ## Usage
 
-Item rows use two Wayland clicks on the same virtual pointer, each held for
-50 ms. Add `--single-click` to `--scan-item` to test one click if the second
-click might close the details. Use `-vv` to see each press and release. These
-logs confirm compositor processing. The game response still requires a
-separate check for the price label on the left.
+For each item, the scanner moves once, waits 60 ms, right-clicks and then
+left-clicks 80 ms later. Both clicks use `wlrctl` and check focus first.
+Use `-vv` to see each command. Add `--single-click` to skip the right-click.
+The scanner checks the price label on the left to confirm the detail panel.
 
 Open the game and its HDV list. Run `hdv-session` and press Enter in Zellij.
 For the scanner alone run `hdv-scan --output auto --scan-item --top`.
