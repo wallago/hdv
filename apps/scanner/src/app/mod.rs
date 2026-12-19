@@ -68,21 +68,22 @@ async fn prepare_results(
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let mut image = scan::hdv::Screenshot::decode(&png)?;
     let panel = interface.locate_initial_panel(&image, &png).await?;
-    let title = panel.title;
-    let title_target = scan::pointer::Target {
-        point: (
-            u32::midpoint(title.left, title.right),
-            u32::midpoint(title.top, title.bottom),
-        ),
-        pixels: image.dimensions(),
-    };
-    let output = interface.game.clone();
-    tracing::debug!("Clicking the HDV title before opening the first item");
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, title_target, 250))
-        .await
-        .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-
+    if !args.probe_item {
+        let title = panel.title;
+        let title_target = scan::pointer::Target {
+            point: (
+                u32::midpoint(title.left, title.right),
+                u32::midpoint(title.top, title.bottom),
+            ),
+            pixels: image.dimensions(),
+        };
+        let output = interface.game.clone();
+        tracing::debug!("Clicking the HDV title before opening the first item");
+        tokio::task::spawn_blocking(move || scan::pointer::click(&output, title_target, 250))
+            .await
+            .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     let region = panel.results;
     let wheel_target = scan::pointer::Target {
         point: (
@@ -181,6 +182,16 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
                 chart_visited = item.chart_visited,
                 "Finished item visit"
             );
+            if args.probe_item {
+                tracing::info!(item = %item.name, confirmed, "Probe complete. No further clicks or scrolling");
+                return if confirmed {
+                    Ok(())
+                } else {
+                    Err(Error::Ocr(
+                        "One left-click sent, but the left detail panel was not confirmed".into(),
+                    ))
+                };
+            }
             if confirmed {
                 visited.insert(key);
             } else {
@@ -293,7 +304,7 @@ async fn visit_item(
     let row = item.bounds;
     let target = scan::pointer::Target {
         point: (
-            row.left + (row.right - row.left) / 5,
+            u32::midpoint(row.left, row.right),
             u32::midpoint(row.top, row.bottom),
         ),
         pixels,
@@ -302,10 +313,11 @@ async fn visit_item(
     tracing::info!("Open item: {}", item.name);
     tracing::debug!(point = ?target.point, "Item click target");
     let click_point = target.point;
-    tokio::task::spawn_blocking(move || scan::pointer::open_item(&output, target))
+    let (x11, probe) = (args.x11_click, args.probe_item);
+    tokio::task::spawn_blocking(move || scan::pointer::open_item(&output, target, x11, probe))
         .await
-        .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+        .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(if probe { 2000 } else { 100 })).await;
     let mut retried = false;
     let chart_pixels = loop {
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
@@ -337,6 +349,9 @@ async fn visit_item(
             Err(error) => return Err(error),
         }
     };
+    if probe {
+        return Ok(true);
+    }
     if let Some(point) = item.chart_button {
         visit_item_chart(
             interface,

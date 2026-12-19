@@ -63,13 +63,26 @@ enum Action {
     Scroll(i32),
 }
 
-/// Move on the Niri output, then click inside the selected X server if present.
-pub(crate) fn open_item(game: &Game, target: Target) -> Result<()> {
+/// Use the same compositor click as a manual wlrctl command unless X11 is requested.
+pub(crate) fn open_item(game: &Game, target: Target, x11: bool, probe: bool) -> Result<()> {
+    let display = item_display(game.x_display, x11)?;
     move_pointer(game, target, Action::Move)?;
-    thread::sleep(Duration::from_millis(100));
+    let settle_ms = if probe { 5000 } else { 350 };
+    tracing::info!(point = ?target.point, x11, settle_ms, "Waiting before one item left-click");
+    thread::sleep(Duration::from_millis(settle_ms));
     game.check()?;
-    tracing::debug!(point = ?target.point, display = ?game.x_display, "Sending one item left-click");
-    run_click(item_command(game.x_display))
+    run_click(item_command(display))
+}
+
+/// Never silently substitute an input backend during a diagnostic run.
+fn item_display(display: Option<u32>, x11: bool) -> Result<Option<u32>> {
+    match (x11, display) {
+        (false, _) => Ok(None),
+        (true, Some(number)) => Ok(Some(number)),
+        (true, None) => Err(Error::Input(
+            "--x11-click requires a rootful Xwayland window".into(),
+        )),
+    }
 }
 
 /// Keep both button transitions on the same X connection and use its current cursor.
@@ -287,6 +300,14 @@ mod tests {
                 .get_args()
                 .eq(["mousedown", "1", "sleep", "0.1", "mouseup", "1"])
         );
+    }
+
+    #[test]
+    fn nested_windows_default_to_wayland() -> Result<()> {
+        assert_eq!(item_display(Some(1), false)?, None);
+        assert_eq!(item_display(Some(1), true)?, Some(1));
+        assert!(item_display(None, true).is_err());
+        Ok(())
     }
 
     #[test]

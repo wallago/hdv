@@ -38,6 +38,12 @@ pub struct Args {
     /// Scan item results and visit available price charts.
     #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
     pub scan_items: bool,
+    /// Click only the first visible item, pause for inspection and stop before charts.
+    #[arg(long, requires = "scan_items", conflicts_with_all = ["top", "check_categories"])]
+    pub probe_item: bool,
+    /// Use xdotool for item clicks inside rootful Xwayland instead of wlrctl.
+    #[arg(long, requires = "scan_items", conflicts_with = "check_categories")]
+    pub x11_click: bool,
     /// Legacy option. Item rows always receive one left-click.
     #[arg(long, requires = "scan_items", hide = true)]
     pub single_click: bool,
@@ -106,11 +112,31 @@ mod tests {
     }
 
     #[test]
+    fn probe_is_limited_to_item_scans_without_rewinding() {
+        let parse = |mode| Args::try_parse_from([BIN, "--output", "auto", mode, "--probe-item"]);
+        assert!(parse("--scan-item").is_ok());
+        assert!(parse("--check-categories").is_err());
+        assert!(
+            Args::try_parse_from([
+                BIN,
+                "--output",
+                "auto",
+                "--scan-item",
+                "--probe-item",
+                "--top"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn accepts_explicit_live_modes() -> Result<(), clap::Error> {
         let args = Args::try_parse_from([BIN, "--output", "DP-2", "--scan-item"])?;
         assert_eq!(args.output.as_deref(), Some("DP-2"));
         assert!(args.scan_items);
         assert!(!args.top);
+        assert!(!args.x11_click);
+        assert!(!args.probe_item);
 
         let args = Args::try_parse_from([BIN, "--output", "DP-2", "--check-categories", "--top"])?;
         assert!(args.check_categories);
