@@ -1,5 +1,7 @@
 # Draconiros · scan once, compare listings
 
+[How scanning, verification and profit calculations work](behavior.md)
+
 ## One-time setup
 
 Use one Draconiros database. Existing sniffer lots have no server ID. Apply the

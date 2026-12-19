@@ -2,7 +2,7 @@
 
 Personal Dofus HDV price tracker.
 
-[Mobile player settings and Astrub price checks](docs/mobile-market.md)
+[How scans and price comparisons work](docs/behavior.md) · [Setup guide](docs/mobile-market.md)
 
 ## Development environment
 
