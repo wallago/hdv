@@ -302,7 +302,8 @@ async fn visit_item(
     tracing::info!("Open item: {}", item.name);
     tracing::debug!(point = ?target.point, "Item click target");
     let click_point = target.point;
-    tokio::task::spawn_blocking(move || scan::pointer::double_click(&output, target))
+    let single = args.single_click;
+    tokio::task::spawn_blocking(move || scan::pointer::open_item(&output, target, single))
         .await
         .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
     tokio::time::sleep(Duration::from_millis(100)).await;

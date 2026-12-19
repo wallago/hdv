@@ -13,6 +13,12 @@ inside the sidebar.
 
 ## Usage
 
+Item rows use two Wayland clicks on the same virtual pointer, each held for
+50 ms. Add `--single-click` to `--scan-item` to test one click if the second
+click might close the details. Use `-vv` to see each press and release. These
+logs confirm compositor processing. The game response still requires a
+separate check for the price label on the left.
+
 Open the game and its HDV list. Run `hdv-session` and press Enter in Zellij.
 For the scanner alone run `hdv-scan --output auto --scan-item --top`.
 Niri focuses the game before capture and the scanner checks focus before input.

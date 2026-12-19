@@ -38,6 +38,9 @@ pub struct Args {
     /// Scan item results and visit available price charts.
     #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
     pub scan_items: bool,
+    /// Send just one held click per item instead of a double-click.
+    #[arg(long, requires = "scan_items")]
+    pub single_click: bool,
     /// Check resource categories in the live HDV sidebar.
     #[arg(long, requires = "output", group = "scan_mode")]
     pub check_categories: bool,
