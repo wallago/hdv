@@ -154,23 +154,40 @@ impl Game {
     }
 }
 
+/// Identify the initiating HDV pane independently of the shell's working directory.
+fn terminal_id(window: &Value, output: &str) -> Option<u64> {
+    let title = window["title"].as_str()?;
+    let pane = title.rsplit('|').next()?.trim();
+    if window["app_id"] == "com.mitchellh.ghostty"
+        && pane == format!("HDV · Enter to focus Dofus and scan ({output})")
+    {
+        return window["id"].as_u64();
+    }
+    None
+}
+
+/// Remember the active session before switching to the game, even if its title changes later.
+pub(crate) async fn session_terminal(niri: &str, output: &str) -> Option<u64> {
+    let current = capture::niri_json(niri, "focused-window").await.ok()?;
+    terminal_id(&response_payload(current, "FocusedWindow"), output)
+}
+
+/// Request focus for a specific live Niri window.
+pub(crate) async fn focus_window(niri: &str, id: u64) -> Result<()> {
+    let result = tokio::process::Command::new(niri)
+        .args(["msg", "action", "focus-window", "--id", &id.to_string()])
+        .output()
+        .await?;
+    ensure_success(niri, result.status, &result.stderr)
+}
+
 /// Focus once, wait for the switch animation and confirm before the first screenshot.
 pub(crate) async fn activate(niri: &str, output: &str, id: Option<u64>) -> Result<Game> {
     let windows = capture::windows(niri).await?;
     let spaces = response_payload(capture::niri_json(niri, "workspaces").await?, "Workspaces");
     let game = select(niri, output, id, &windows, &spaces)?;
     tracing::info!(window = game.id, output = %game.output, "Focusing Dofus");
-    let result = tokio::process::Command::new(niri)
-        .args([
-            "msg",
-            "action",
-            "focus-window",
-            "--id",
-            &game.id.to_string(),
-        ])
-        .output()
-        .await?;
-    ensure_success(niri, result.status, &result.stderr)?;
+    focus_window(niri, game.id).await?;
     for _ in 0..20 {
         let current = response_payload(
             capture::niri_json(niri, "focused-window").await?,
@@ -193,6 +210,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn terminal_uses_the_pane_title_and_live_window_id() {
+        let mut window = json!({"id":3,"app_id":"com.mitchellh.ghostty",
+            "title":"nix-config | HDV · Enter to focus Dofus and scan (auto)"});
+        assert_eq!(terminal_id(&window, "auto"), Some(3));
+        window["id"] = json!(77);
+        window["title"] = json!("elsewhere | HDV · Enter to focus Dofus and scan (auto)");
+        assert_eq!(terminal_id(&window, "auto"), Some(77));
+        assert_eq!(terminal_id(&window, "DP-2"), None);
+        window["title"] = json!("HDV · Enter to focus Dofus and scan (DP-2)");
+        assert_eq!(terminal_id(&window, "DP-2"), Some(77));
+        window["app_id"] = json!("zen.static");
+        assert_eq!(terminal_id(&window, "DP-2"), None);
+        window["app_id"] = json!("com.mitchellh.ghostty");
+        window["title"] = json!("nix-config | cargo");
+        assert_eq!(terminal_id(&window, "auto"), None);
+    }
 
     #[test]
     fn distinguishes_game_and_unrelated_windows() {

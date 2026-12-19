@@ -5,7 +5,6 @@ use std::{collections::HashSet, time::Duration};
 use crate::{args::Args, prelude::*, scan};
 
 /// Runs Niri discovery or scans the live HDV categories on a named output.
-#[allow(clippy::print_stdout)]
 pub(crate) async fn run(args: &Args) -> Result<()> {
     if args.list_outputs {
         return scan::capture::list_outputs(&args.niri_tool).await;
@@ -19,6 +18,19 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
             "use --output <NAME> with --scan-item or --check-categories, or use --list-outputs or --list-windows".to_string()
         )
     })?;
+    let terminal = scan::focus::session_terminal(&args.niri_tool, output).await;
+    let result = scan_live(args, output).await;
+    if let Some(id) = terminal
+        && let Err(error) = scan::focus::focus_window(&args.niri_tool, id).await
+    {
+        tracing::warn!(%error, id, "Could not return to the HDV terminal");
+    }
+    result
+}
+
+/// All live scan exits return through the terminal restoration step.
+#[allow(clippy::print_stdout)]
+async fn scan_live(args: &Args, output: &str) -> Result<()> {
     let game = scan::focus::activate(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,

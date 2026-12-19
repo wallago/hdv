@@ -22,7 +22,11 @@ hdv-session
 ```
 
 Press **Enter** in Zellij. Leave Dofus focused until scanning finishes.
-After the price checks finish, pull down to refresh on your phone.
+When the scanner finishes or reports an error, Niri returns to the Ghostty
+window that started the scan. The scanner matches the HDV pane title after
+the last pipe and remembers the window ID before focusing the game. Sync can
+continue in the terminal. After the price checks finish, pull down to refresh
+on your phone.
 
 ```mermaid
 flowchart TD
@@ -59,6 +63,22 @@ If the focus check detects a different window or workspace, scanning stops.
 A cancelled, failed or empty scan skips sync. Return to the Zellij pane and
 press Enter to retry. Once upload starts, a failed Astrub read does not undo
 the upload.
+
+## Run the local scanner with Cargo
+
+From the repository root in the Nix dev shell, start a fresh Zellij session
+with the local scanner and the installed NixOS capture wrapper. Replace 5
+with the current game window ID.
+
+```fish
+cargo build --locked -p hdv-scan --bins
+env PATH="/run/wrappers/bin:$PWD/target/debug:$PATH" cargo run --locked -p hdv-scan --bin hdv-session -- --window-id 5
+```
+
+If the launcher reattaches to an older Zellij session, that session can still
+use its original environment. Close the old HDV session before testing a
+different build. Running the scanner alone from an ordinary shell skips
+capture and sync and does not create the HDV pane.
 
 ## Dofus inside Xwayland
 
