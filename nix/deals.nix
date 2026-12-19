@@ -27,7 +27,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   pnpmDeps = fetchPnpmDeps {
     inherit (finalAttrs) pname version src;
     fetcherVersion = 5;
-    hash = "sha256-HvViKL9Gc+uO7vSgT8DQMWUFuQl1W8LTyPILGkWzUuA=";
+    hash = "sha256-sS5V5nvJRDQ76rDRdgkaLmtZ+yUK1lTXsaqMnR+bdlU=";
   };
 
   nativeBuildInputs = [
