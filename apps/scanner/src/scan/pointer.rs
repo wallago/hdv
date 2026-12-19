@@ -48,7 +48,14 @@ pub(crate) fn scroll_results(game: &Game, target: Target) -> Result<()> {
     move_pointer(game, target, Some(8))
 }
 
-/// Moves to the checkbox and uses the seat pointer to left-click it.
+/// Move once, then send two left clicks to open the item row.
+pub(crate) fn double_click(game: &Game, target: Target) -> Result<()> {
+    click(game, target, 0)?;
+    thread::sleep(Duration::from_millis(80));
+    click_at_pointer(game)
+}
+
+/// Move to a target and left-click after the requested delay.
 pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
     tracing::debug!(
         output = %game.output,
@@ -61,6 +68,11 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
     if settle_ms != 0 {
         thread::sleep(Duration::from_millis(settle_ms));
     }
+    click_at_pointer(game)
+}
+
+/// Recheck focus before each click, including the second half of a double-click.
+fn click_at_pointer(game: &Game) -> Result<()> {
     game.check()?;
     tracing::debug!("Running wlrctl pointer click left");
     let result = Command::new("wlrctl")
