@@ -5,7 +5,6 @@ use std::{collections::HashSet, time::Duration};
 use crate::{args::Args, prelude::*, scan};
 
 /// Runs Niri discovery or scans the live HDV categories on a named output.
-#[allow(clippy::print_stdout)]
 pub(crate) async fn run(args: &Args) -> Result<()> {
     if args.list_outputs {
         return scan::capture::list_outputs(&args.niri_tool).await;
@@ -19,6 +18,18 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
             "use --output <NAME> with --scan-item or --check-categories, or use --list-outputs or --list-windows".to_string()
         )
     })?;
+    tracing::info!(binary = ?std::env::current_exe().ok(), "Starting live scan");
+    let terminal = scan::focus::session_terminal(&args.niri_tool, output).await;
+    let result = scan_live(args, output).await;
+    if let Err(error) = scan::focus::restore(&args.niri_tool, output, terminal).await {
+        tracing::warn!(%error, "Could not return to the HDV terminal");
+    }
+    result
+}
+
+/// All live scan exits return through the terminal restoration step.
+#[allow(clippy::print_stdout)]
+async fn scan_live(args: &Args, output: &str) -> Result<()> {
     let game = scan::focus::activate(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,
@@ -57,21 +68,22 @@ async fn prepare_results(
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let mut image = scan::hdv::Screenshot::decode(&png)?;
     let panel = interface.locate_initial_panel(&image, &png).await?;
-    let title = panel.title;
-    let title_target = scan::pointer::Target {
-        point: (
-            u32::midpoint(title.left, title.right),
-            u32::midpoint(title.top, title.bottom),
-        ),
-        pixels: image.dimensions(),
-    };
-    let output = interface.game.clone();
-    tracing::debug!("Clicking the HDV title before opening the first item");
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, title_target, 250))
-        .await
-        .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-
+    if !args.probe_item {
+        let title = panel.title;
+        let title_target = scan::pointer::Target {
+            point: (
+                u32::midpoint(title.left, title.right),
+                u32::midpoint(title.top, title.bottom),
+            ),
+            pixels: image.dimensions(),
+        };
+        let output = interface.game.clone();
+        tracing::debug!("Clicking the HDV title before opening the first item");
+        tokio::task::spawn_blocking(move || scan::pointer::click(&output, title_target, 250))
+            .await
+            .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     let region = panel.results;
     let wheel_target = scan::pointer::Target {
         point: (
@@ -123,6 +135,73 @@ fn page_summary(
         .join("\n")
 }
 
+/// Re-read the list between left-clicks so an expanded detail cannot become a target.
+async fn probe_items(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    image: &scan::hdv::Screenshot,
+) -> Result<()> {
+    let args = interface.args;
+    let unit = panel.title.bottom - panel.title.top;
+    let mut page =
+        scan::items::recognize(image, panel.results, unit, &args.ocr_tool, &args.language).await?;
+    tracing::debug!(?page, "Probe rows before first click");
+    let (first, rest) = page
+        .split_first_mut()
+        .ok_or_else(|| Error::Ocr("No item to probe".into()))?;
+    let index = scan::items::next_probe_row(first, rest)
+        .ok_or_else(|| Error::Ocr("Probe needs two distinct visible items".into()))?;
+    tracing::info!(preferred = %rest[index].name, "Planned second probe item");
+    let mut cache = None;
+    let one = visit_item(
+        interface,
+        panel,
+        first,
+        image.dimensions(),
+        &mut cache,
+        None,
+    )
+    .await?;
+    tracing::info!(item = %first.name, price_label_visible = one, "Probe 1/2");
+
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let current = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&current)?;
+    let mut rows = scan::items::recognize(
+        &current,
+        panel.results,
+        unit,
+        &args.ocr_tool,
+        &args.language,
+    )
+    .await?;
+    tracing::debug!(?rows, "Probe rows after first click");
+    let selected = scan::items::resolve_probe_row(first, rest, &rows).ok_or_else(|| {
+        Error::Ocr("No distinct item below the first row matched both captures. See -vv for both row lists".into())
+    })?;
+    let second = &mut rows[selected];
+    tracing::info!(item = %second.name, bounds = ?second.bounds, "Selected second probe item");
+    let two = visit_item(
+        interface,
+        panel,
+        second,
+        current.dimensions(),
+        &mut cache,
+        None,
+    )
+    .await?;
+    tracing::info!(item = %second.name, price_label_visible = two, "Probe 2/2");
+    let count = u8::from(one) + u8::from(two);
+    tracing::info!("Probe complete. Left price label visible after {count}/2 clicks");
+    if count < 2 {
+        return Err(Error::Ocr(format!(
+            "Left price label missing after {} of 2 clicks",
+            2 - count
+        )));
+    }
+    Ok(())
+}
+
 /// Visits the items in the results pane and opens their charts when available.
 #[allow(clippy::print_stdout)]
 async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()> {
@@ -130,6 +209,9 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     let (mut image, panel, wheel_target) = prepare_results(interface).await?;
     let unit = panel.title.bottom - panel.title.top;
     let region = panel.results;
+    if args.probe_item {
+        return probe_items(interface, &panel, &image).await;
+    }
     let mut items = Vec::new();
     let mut visited = HashSet::new();
     let mut unverified = HashSet::new();
@@ -282,7 +364,7 @@ async fn visit_item(
     let row = item.bounds;
     let target = scan::pointer::Target {
         point: (
-            row.left + (row.right - row.left) / 5,
+            u32::midpoint(row.left, row.right),
             u32::midpoint(row.top, row.bottom),
         ),
         pixels,
@@ -291,10 +373,11 @@ async fn visit_item(
     tracing::info!("Open item: {}", item.name);
     tracing::debug!(point = ?target.point, "Item click target");
     let click_point = target.point;
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
+    let (x11, probe) = (args.x11_click, args.probe_item);
+    tokio::task::spawn_blocking(move || scan::pointer::open_item(&output, target, x11, probe))
         .await
-        .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+        .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(if probe { 2000 } else { 100 })).await;
     let mut retried = false;
     let chart_pixels = loop {
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
@@ -326,6 +409,9 @@ async fn visit_item(
             Err(error) => return Err(error),
         }
     };
+    if probe {
+        return Ok(true);
+    }
     if let Some(point) = item.chart_button {
         visit_item_chart(
             interface,
@@ -544,7 +630,7 @@ impl LiveCategoryInterface<'_> {
             }
         };
 
-        match scan::hdv::CachedPanel::new(image, title) {
+        match scan::hdv::CachedPanel::new(image, title, self.args.scan_items) {
             Ok(panel) => Ok(panel),
             Err(Error::Ocr(error)) => {
                 let Some(region) = image.title_region(title) else {
@@ -555,7 +641,7 @@ impl LiveCategoryInterface<'_> {
                 let result = scan::ocr::recognize_line(program, language, &crop).await?;
                 let title =
                     scan::hdv::find_title(&result.words, &result.lines)?.to_screen_rect(region);
-                scan::hdv::CachedPanel::new(image, title)
+                scan::hdv::CachedPanel::new(image, title, self.args.scan_items)
             }
             Err(error) => Err(error),
         }

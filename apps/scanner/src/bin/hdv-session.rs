@@ -1,7 +1,9 @@
 //! Launch the scan in a dedicated Zellij tab or session.
 
 use std::{
-    env, fs, io,
+    env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::PathBuf,
     process::{Command, ExitCode},
 };
@@ -15,6 +17,12 @@ struct Args {
     /// Output containing Dofus. Auto follows its Niri workspace.
     #[arg(default_value="auto",value_parser=connector)]
     output: String,
+    /// Start immediately in this terminal without creating or attaching to Zellij.
+    #[arg(long)]
+    direct: bool,
+    /// Absolute sniffer path inherited from the launcher across Zellij sessions.
+    #[arg(long, hide = true, requires = "direct")]
+    sniffer: Option<PathBuf>,
     /// Select a Niri window from hdv-scan --list-windows.
     #[arg(long)]
     window_id: Option<u64>,
@@ -56,16 +64,54 @@ impl Args {
         name
     }
 
+    /// Resolve the sniffer first so a local debug build cannot shadow a NixOS wrapper.
+    fn sniffer_path(&self) -> io::Result<PathBuf> {
+        if let Some(path) = &self.sniffer {
+            return Ok(path.clone());
+        }
+        let wrapper = PathBuf::from("/run/wrappers/bin/hdv-sniffer");
+        if wrapper.is_file() {
+            return Ok(wrapper);
+        }
+        binary("hdv-sniffer")
+    }
+
+    /// The installed sniffer launches hdv-scan by name. Pin the launcher sibling first.
+    fn run_here(&self, launcher: &std::path::Path) -> io::Result<Command> {
+        let scanner = launcher.with_file_name("hdv-scan");
+        if !scanner.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Missing hdv-scan next to hdv-session. Run cargo build -p hdv-scan --bins",
+            ));
+        }
+        let dir = scanner
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing scanner directory"))?;
+        let path = env::var_os("PATH").unwrap_or_default();
+        let paths = env::join_paths(std::iter::once(dir.to_owned()).chain(env::split_paths(&path)))
+            .map_err(io::Error::other)?;
+        let mut cmd = Command::new(self.sniffer_path()?);
+        eprintln!("HDV scanner: {}", scanner.display());
+        cmd.env("PATH", paths)
+            .env("HDV_SESSION", "1")
+            .args(["--scan-output", &self.output, "-v"]);
+        if let Some(id) = self.window_id {
+            cmd.args(["--window-id", &id.to_string()]);
+        }
+        Ok(cmd)
+    }
+
     /// Keep the pane suspended until the user is ready to give Dofus focus.
-    fn layout(&self, sniffer: &str) -> String {
+    fn layout(&self, launcher: &str, sniffer: &str) -> String {
         let window = self
             .window_id
             .map_or_else(String::new, |id| format!(r#" "--window-id" "{id}""#));
         let output = &self.output;
         format!(
             r#"layout {{
-    pane name="HDV · Enter to focus Dofus and scan ({output})" command={sniffer:?} start_suspended=true focus=true {{
-        args "--scan-output" "{output}"{window} "-v"
+    pane name="HDV · Enter to focus Dofus and scan ({output})" command={launcher:?} start_suspended=true focus=true {{
+        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}
     }}
 }}
 "#
@@ -74,9 +120,16 @@ impl Args {
 
     /// Avoid nesting Zellij when launched from an existing pane.
     fn launch(&self) -> io::Result<Command> {
+        let launcher = env::current_exe()?;
+        if self.direct {
+            return self.run_here(&launcher);
+        }
         let mut zellij = Command::new(binary("zellij")?);
         let inside = env::var_os("ZELLIJ").is_some();
-        let name = self.session();
+        // Installed builds have distinct Nix paths. Never reattach to another build's pane.
+        let mut build = DefaultHasher::new();
+        launcher.hash(&mut build);
+        let name = format!("{}-{:x}", self.session(), build.finish());
         if !inside {
             let list = Command::new(zellij.get_program())
                 .args(["list-sessions", "--short", "--no-formatting"])
@@ -90,15 +143,17 @@ impl Args {
                 return Ok(zellij);
             }
         }
-        let sniffer = binary("hdv-sniffer")?;
-        binary("hdv-scan")?;
+        let sniffer = self.sniffer_path()?;
         let dir = dirs::runtime_dir()
             .or_else(dirs::cache_dir)
             .ok_or_else(|| io::Error::other("Missing runtime directory"))?
             .join("hdv");
         fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{name}.kdl"));
-        fs::write(&file, self.layout(&sniffer.to_string_lossy()))?;
+        fs::write(
+            &file,
+            self.layout(&launcher.to_string_lossy(), &sniffer.to_string_lossy()),
+        )?;
         if inside {
             zellij.args(["action", "new-tab", "--name", "HDV"]);
         } else {
@@ -132,17 +187,51 @@ mod tests {
     fn laptop_uses_auto_and_waits_for_enter() -> Result<(), clap::Error> {
         let args = Args::try_parse_from(["hdv-session"])?;
         assert_eq!(args.session(), "hdv");
-        let text = args.layout("/run/wrappers/bin/hdv-sniffer");
+        let text = args.layout("/bin/hdv-session", "/run/wrappers/bin/hdv-sniffer");
         assert!(text.contains("start_suspended=true"));
-        assert!(text.contains(r#"args "--scan-output" "auto" "-v""#));
+        assert!(
+            text.contains(r#"args "--direct" "--sniffer" "/run/wrappers/bin/hdv-sniffer" "auto""#)
+        );
         Ok(())
     }
+    #[test]
+    fn direct_command_prefers_sibling_and_keeps_wrapper() -> io::Result<()> {
+        let args = Args::try_parse_from([
+            "hdv-session",
+            "--direct",
+            "--sniffer",
+            "/run/wrappers/bin/hdv-sniffer",
+            "--window-id",
+            "5",
+        ])
+        .map_err(io::Error::other)?;
+        let dir = env::temp_dir().join(format!("hdv-launch-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("hdv-scan"), [])?;
+        let command = args.run_here(&dir.join("hdv-session"))?;
+        fs::remove_file(dir.join("hdv-scan"))?;
+        fs::remove_dir(&dir)?;
+        assert_eq!(command.get_program(), "/run/wrappers/bin/hdv-sniffer");
+        let path = command
+            .get_envs()
+            .find(|(k, _)| *k == "PATH")
+            .and_then(|(_, v)| v)
+            .ok_or_else(|| io::Error::other("missing PATH"))?;
+        assert_eq!(env::split_paths(path).next(), Some(dir));
+        assert!(
+            command
+                .get_args()
+                .eq(["--scan-output", "auto", "-v", "--window-id", "5"])
+        );
+        Ok(())
+    }
+
     #[test]
     fn explicit_target_and_layout_validation() -> Result<(), clap::Error> {
         let args = Args::try_parse_from(["hdv-session", "DP-2", "--window-id", "23"])?;
         assert_eq!(args.session(), "hdv-DP-2-23");
         assert!(
-            args.layout("/bin/hdv-sniffer")
+            args.layout("/bin/hdv-session", "/bin/hdv-sniffer")
                 .contains(r#""DP-2" "--window-id" "23""#)
         );
         assert!(Args::try_parse_from(["hdv-session", "bad\"output"]).is_err());

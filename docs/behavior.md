@@ -22,7 +22,11 @@ hdv-session
 ```
 
 Press **Enter** in Zellij. Leave Dofus focused until scanning finishes.
-After the price checks finish, pull down to refresh on your phone.
+When the scanner finishes or reports an error, Niri returns to the Ghostty
+window that started the scan. The launcher remembers the focused Ghostty
+window and the scanner can also find a unique HDV pane by title. Sync can
+continue in the terminal. After the price checks finish, pull down to refresh
+on your phone.
 
 ```mermaid
 flowchart TD
@@ -59,6 +63,34 @@ If the focus check detects a different window or workspace, scanning stops.
 A cancelled, failed or empty scan skips sync. Return to the Zellij pane and
 press Enter to retry. Once upload starts, a failed Astrub read does not undo
 the upload.
+
+## Run the local scanner with Cargo
+
+From the repository root in the Nix dev shell, build both binaries. Replace 5
+with the current game window ID.
+
+```fish
+cargo build --locked -p hdv-scan --bins
+cargo run --locked -p hdv-scan --bin hdv-session -- --direct --window-id 5
+```
+
+The direct command starts immediately in Ghostty. Omit `--direct` to use
+Zellij. Both use the installed NixOS capture wrapper and put the scanner
+beside the launcher first on PATH. Check the startup log for the actual
+scanner path. The scanner remembers the initiating Ghostty window even if
+the pane title changes. If that ID is unavailable it looks for a unique
+matching HDV pane.
+
+## Dofus inside Xwayland
+
+When using `dofus-niri`, Niri sees the entire nested desktop as one window.
+The scanner recognizes the launcher using the Xwayland process ID and its
+parent command. Keep Dofus in front inside that desktop. Niri cannot detect
+a switch to another application within the same X server.
+
+If process information is unavailable, run `hdv-scan --list-windows` and
+identify the Xwayland window hosting the game. For window ID 5, use
+`hdv-session --window-id 5`. The ID can change after restarting the game.
 
 ## Which prices count
 

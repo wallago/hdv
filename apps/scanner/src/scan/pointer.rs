@@ -1,7 +1,13 @@
 //! Wayland pointer movement, scrolling, and checkbox clicks.
 
 use std::{
-    collections::HashMap, fmt::Display, io::ErrorKind, process::Command, thread, time::Duration,
+    collections::HashMap,
+    fmt::Display,
+    io::ErrorKind,
+    process::Command,
+    sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
 };
 
 use wayland_client::{
@@ -40,48 +46,109 @@ pub(crate) fn scroll(game: &Game, target: Target, direction: Direction) -> Resul
         Direction::Up => -12,
         Direction::Down => 12,
     };
-    move_pointer(game, target, Some(steps))
+    move_pointer(game, target, Action::Scroll(steps))
 }
 
 /// Moves the pointer to the results pane and sends eight downward wheel notches.
 pub(crate) fn scroll_results(game: &Game, target: Target) -> Result<()> {
-    move_pointer(game, target, Some(8))
+    move_pointer(game, target, Action::Scroll(8))
 }
 
-/// Moves to the checkbox and uses the seat pointer to left-click it.
+/// Action to send through the pointer that moved to the target.
+#[derive(Clone, Copy)]
+enum Action {
+    /// Position only.
+    Move,
+    /// Wheel notches.
+    Scroll(i32),
+}
+
+/// Use the same compositor click as a manual wlrctl command unless X11 is requested.
+pub(crate) fn open_item(game: &Game, target: Target, x11: bool, probe: bool) -> Result<()> {
+    let display = item_display(game.x_display, x11)?;
+    move_pointer(game, target, Action::Move)?;
+    let settle_ms = if probe { 5000 } else { 350 };
+    tracing::info!(point = ?target.point, x11, settle_ms, "Waiting before one item left-click");
+    thread::sleep(Duration::from_millis(settle_ms));
+    game.check()?;
+    run_click(item_command(display))
+}
+
+/// Never silently substitute an input backend during a diagnostic run.
+fn item_display(display: Option<u32>, x11: bool) -> Result<Option<u32>> {
+    match (x11, display) {
+        (false, _) => Ok(None),
+        (true, Some(number)) => Ok(Some(number)),
+        (true, None) => Err(Error::Input(
+            "--x11-click requires a rootful Xwayland window".into(),
+        )),
+    }
+}
+
+/// Keep both button transitions on the same X connection and use its current cursor.
+fn item_command(display: Option<u32>) -> Command {
+    let Some(number) = display else {
+        return wayland_click();
+    };
+    let mut command = Command::new("xdotool");
+    command
+        .env("DISPLAY", format!(":{number}"))
+        .env("LC_NUMERIC", "C")
+        .args(["mousedown", "1", "sleep", "0.1", "mouseup", "1"]);
+    command
+}
+
+/// Wayland timestamps use a wrapping millisecond counter with an arbitrary origin.
+fn timestamp() -> u32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let millis = START.get_or_init(Instant::now).elapsed().as_millis();
+    u32::try_from(millis & u128::from(u32::MAX)).unwrap_or_default()
+}
+
+/// Move to a target and left-click after the requested delay.
 pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
     tracing::debug!(
         output = %game.output,
         point = ?target.point,
         screenshot_size = ?target.pixels,
-        "Moving pointer to category checkbox"
+        "Moving pointer to control"
     );
-    move_pointer(game, target, None)?;
+    move_pointer(game, target, Action::Move)?;
     tracing::debug!(wait_ms = settle_ms, "Wayland pointer move acknowledged");
     if settle_ms != 0 {
         thread::sleep(Duration::from_millis(settle_ms));
     }
     game.check()?;
-    tracing::debug!("Running wlrctl pointer click left");
-    let result = Command::new("wlrctl")
-        .args(["pointer", "click", "left"])
-        .output()
-        .map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                Error::Input("checkbox selection requires wlrctl on PATH".to_string())
-            } else {
-                Error::Io(error)
-            }
-        })?;
+    run_click(wayland_click())
+}
+
+/// Controls and native Wayland items use the compositor's left button.
+fn wayland_click() -> Command {
+    let mut command = Command::new("wlrctl");
+    command.args(["pointer", "click", "left"]);
+    command
+}
+
+/// Report input failures without attempting a second click.
+fn run_click(mut command: Command) -> Result<()> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    tracing::debug!(?command, "Sending left-click");
+    let result = command.output().map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            Error::Input(format!("clicking requires {program} on PATH"))
+        } else {
+            Error::Io(error)
+        }
+    })?;
     let stderr = String::from_utf8_lossy(&result.stderr);
     tracing::debug!(
         status = %result.status,
         stderr = %stderr.trim(),
-        "wlrctl finished"
+        %program, "Click command finished"
     );
     if !result.status.success() {
         return Err(Error::Command {
-            program: "wlrctl".to_string(),
+            program,
             status: result.status.to_string(),
             stderr: stderr.trim().to_string(),
         });
@@ -90,7 +157,7 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
 }
 
 /// Moves on the named Wayland output and optionally sends a wheel event.
-fn move_pointer(game: &Game, target: Target, steps: Option<i32>) -> Result<()> {
+fn move_pointer(game: &Game, target: Target, action: Action) -> Result<()> {
     let output_name = game.output.as_str();
     let (x, y) = target.point;
     let (width, height) = target.pixels;
@@ -141,13 +208,13 @@ fn move_pointer(game: &Game, target: Target, steps: Option<i32>) -> Result<()> {
 
     game.check()?;
     let pointer = manager.create_virtual_pointer_with_output(None, Some(output), &handle, ());
-    pointer.motion_absolute(0, x, y, width, height);
+    pointer.motion_absolute(timestamp(), x, y, width, height);
     pointer.frame();
 
-    if let Some(steps) = steps {
+    if let Action::Scroll(steps) = action {
         pointer.axis_source(wl_pointer::AxisSource::Wheel);
         pointer.axis_discrete(
-            0,
+            timestamp(),
             wl_pointer::Axis::VerticalScroll,
             f64::from(steps) * 15.0,
             steps,
@@ -212,5 +279,41 @@ wayland_client::delegate_noop!(RegistryState: ignore ZwlrVirtualPointerV1);
 
 /// Adds the operation to Wayland errors surfaced by the scanner.
 fn wayland_error(error: impl Display) -> Error {
-    Error::Input(format!("Wayland auto-scroll failed: {error}"))
+    Error::Input(format!("Wayland pointer action failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_item_uses_selected_display_and_one_held_left_click() {
+        let command = item_command(Some(7));
+        assert_eq!(command.get_program(), "xdotool");
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "DISPLAY" && value == Some(":7".as_ref()))
+        );
+        assert!(
+            command
+                .get_args()
+                .eq(["mousedown", "1", "sleep", "0.1", "mouseup", "1"])
+        );
+    }
+
+    #[test]
+    fn nested_windows_default_to_wayland() -> Result<()> {
+        assert_eq!(item_display(Some(1), false)?, None);
+        assert_eq!(item_display(Some(1), true)?, Some(1));
+        assert!(item_display(None, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn native_item_uses_one_wayland_left_click() {
+        let command = item_command(None);
+        assert_eq!(command.get_program(), "wlrctl");
+        assert!(command.get_args().eq(["pointer", "click", "left"]));
+    }
 }

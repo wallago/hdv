@@ -8,10 +8,25 @@ inside the sidebar.
 
 - Niri with the Wayland virtual pointer protocol enabled.
 - `grim` for output capture.
-- `wlrctl` on `PATH` for left-clicking category checkboxes.
+- `wlrctl` on `PATH` for controls and default item clicks.
+- `xdotool` only for optional `--x11-click` inside rootful Xwayland.
 - Tesseract with the French and English language data (`fra` and `eng`).
 
 ## Usage
+
+The scanner targets the center of the row, waits 350 ms, checks focus and runs
+`wlrctl pointer click left` once. Use `-vv` to see the command and exit status.
+Add `--x11-click` to use xdotool on the selected Xwayland display instead.
+
+To test two rows, run `hdv-scan --output auto --scan-item --probe-item -vv`.
+Keep the mouse still. The probe clicks two distinct visible items.
+For each it hovers for five seconds, left-clicks once, waits two seconds and
+checks the panel. It looks up the second item again by name. If that name
+is unreadable, it tries another item seen in both captures below the first
+row. Use `-vv` to compare both row lists. Without a match it stops after
+one click. It skips title clicks, charts and scrolling. The final count reports visible
+price labels only. A missing label makes the probe exit with an error.
+The scanner checks the price label on the left to confirm the detail panel.
 
 Open the game and its HDV list. Run `hdv-session` and press Enter in Zellij.
 For the scanner alone run `hdv-scan --output auto --scan-item --top`.
