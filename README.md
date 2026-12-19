@@ -2,6 +2,8 @@
 
 Personal Dofus HDV price tracker.
 
+[Mobile player settings and Astrub price checks](docs/mobile-market.md)
+
 ## Development environment
 
 Every tool comes from the Nix flake. Enter the dev shell with:

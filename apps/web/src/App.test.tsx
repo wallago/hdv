@@ -1,72 +1,101 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, expect, test } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { fakeBackend, move } from "./test-data";
+import type { Backend } from "./moves";
 
-const names = async (itemId: number) => (itemId === 16487 ? "Bois Vermoulu" : null);
-
-beforeEach(() => {
-  globalThis.localStorage?.clear();
-});
-
-/** Signs in through the form. */
-async function signIn() {
-  fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "me@example.com" } });
-  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
-  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+const names = async (id: number) => `Item ${id}`;
+function fake(signed = true): Backend {
+  let listener = (flag: boolean) => {
+    signed = flag;
+  };
+  return {
+    signedIn: async () => signed,
+    onAuthChange(fn) {
+      listener = fn;
+      return () => {};
+    },
+    async signIn() {
+      listener(true);
+      return null;
+    },
+    async signOut() {
+      listener(false);
+    },
+    snapshot: async () => {
+      const seen_at = new Date(Date.now() - 1000).toISOString();
+      return {
+        local: [
+          { item_id: 1, lot_size: 1, price: 100, seen_at },
+          { item_id: 1, lot_size: 10, price: 500, seen_at },
+          { item_id: 44, lot_size: 1, price: 1500, seen_at },
+        ],
+        checks: [],
+      };
+    },
+    requestCheck: vi.fn(async () => {}),
+  };
 }
-
-test("asks to sign in first", async () => {
-  render(<App backend={fakeBackend([move()])} names={names} />);
-  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("HDV moves");
-  expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-  expect(screen.queryByRole("list", { name: "Best moves" })).toBeNull();
+beforeEach(() => localStorage.clear());
+afterEach(() => vi.unstubAllGlobals());
+test("sign-in, current listings and sign-out", async () => {
+  render(<App backend={fake(false)} names={names} />);
+  fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "me@example.com" } });
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("tab", { name: "Crafts" })).toBeTruthy();
+  expect(screen.queryByText("Best move")).toBeNull();
+  fireEvent.click(screen.getByText("Sign out"));
+  expect(await screen.findByLabelText("Email")).toBeTruthy();
 });
-
-test("shows the best move once signed in, and hides it on sign out", async () => {
-  render(<App backend={fakeBackend([move()])} names={names} />);
-  await signIn();
-  expect(await screen.findByRole("tab", { name: "Best move", selected: true })).toBeTruthy();
-  const best = await screen.findByRole("list", { name: "Best moves" });
-  expect(await within(best).findByText("Bois Vermoulu")).toBeTruthy();
-  const card = within(best).getByRole("listitem");
-  expect(card.textContent).toContain("Buy1 lot of ×100 for 100 000 kamas");
-  expect(card.textContent).toContain("Stop if a lot costs more than 114 000 (1 140 each)");
-  expect(card.textContent).toContain("Put them back on sale as ×100 at ~122 200");
-  expect(card.textContent).toContain("Profit once all sold+19 756 kamas");
-
-  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-  expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-  expect(screen.queryByRole("list", { name: "Best moves" })).toBeNull();
+test("unverified splits require opt-in and queue a check", async () => {
+  const api = fake();
+  render(<App backend={api} names={names} />);
+  fireEvent.click(await screen.findByText("Verify"));
+  fireEvent.click((await screen.findAllByText("Check Astrub"))[0] as HTMLElement);
+  expect(await screen.findByText(/Queued/)).toBeTruthy();
+  expect(api.requestCheck).toHaveBeenCalledWith(1);
+  expect(screen.queryByText("+480 K")).toBeNull();
+  fireEvent.click(screen.getByLabelText(/Include unverified/));
+  expect(await screen.findByText("+480 K")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Kamas to invest"), { target: { value: "0" } });
+  expect(screen.queryByText("+480 K")).toBeNull();
 });
-
-test("asks for the moves again when the budget or strategy changes", async () => {
-  const backend = fakeBackend([move()], true);
-  render(<App backend={backend} names={names} />);
-  await screen.findByRole("list", { name: "Best moves" });
-  fireEvent.click(screen.getByRole("button", { name: "500 000 kamas" }));
-  fireEvent.click(screen.getByRole("button", { name: "Max profit" }));
-  expect(backend.calls).toEqual([
-    [100_000, "fast", 24],
-    [500_000, "fast", 24],
-    [500_000, "max", 24],
-  ]);
-});
-
-test("lists every move, slow and unsure ones on demand", async () => {
-  const slow = move({ item_id: 7, fits: false });
-  render(<App backend={fakeBackend([move(), slow], true)} names={names} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "All moves" }));
-  const all = await screen.findByRole("list", { name: "All moves" });
-  expect(within(all).getAllByRole("listitem")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Show slow and unsure (1)" }));
-  expect(
-    within(screen.getByRole("list", { name: "All moves" })).getAllByRole("listitem"),
-  ).toHaveLength(2);
-  expect(screen.getByText("Slower than the time you chose.")).toBeTruthy();
-});
-
-test("says when nothing can be trusted yet", async () => {
-  render(<App backend={fakeBackend([move({ confidence: 0.1 })], true)} names={names} />);
-  expect(await screen.findByText(/No move to trust with 100 000 kamas yet/)).toBeTruthy();
+test("loads recipes for saved profession, respects wallet reserve and persists levels", async () => {
+  const fetcher = vi.fn(async () =>
+    Response.json({
+      skip: 0,
+      total: 1,
+      data: [
+        {
+          resultId: 44,
+          resultName: { fr: "Test sword" },
+          resultLevel: 7,
+          ingredientIds: [1],
+          quantities: [3],
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const app = render(<App backend={fake()} names={names} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Player settings/ }));
+  for (const [label, value] of [
+    ["Wallet (kamas)", "500000"],
+    ["Keep aside", "50000"],
+    ["Character level", "85"],
+    ["Forgeron", "7"],
+  ] as const) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(screen.getByText("Save profile"));
+  fireEvent.click(screen.getByLabelText(/Include unverified/));
+  expect(await screen.findByText("Test sword")).toBeTruthy();
+  expect(screen.getByText("+1 170 K")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("jobId=11"), expect.anything());
+  app.unmount();
+  render(<App backend={fake()} names={names} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Player settings/ }));
+  expect((screen.getByLabelText("Character level") as HTMLInputElement).value).toBe("85");
+  expect((screen.getByLabelText("Forgeron") as HTMLInputElement).value).toBe("7");
+  expect(screen.getByText(/450 000 K/)).toBeTruthy();
 });

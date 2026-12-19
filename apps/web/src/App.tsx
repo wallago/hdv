@@ -1,65 +1,27 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBackend } from "./backend";
-import { AllMoves } from "./components/AllMoves";
-import { BestMove } from "./components/BestMove";
+import { Offers, Verify } from "./components/Offers";
 import { Pager } from "./components/Pager";
-import { type Choice, Settings, saveChoice, savedChoice } from "./components/Settings";
+import { Settings, saveChoice, savedChoice } from "./components/Settings";
 import { SignIn } from "./components/SignIn";
 import { itemNames } from "./item-names";
-import type { Backend, Move, NameLookup } from "./moves";
+import { calculate, catalogue, evidence, type Recipe, type Snapshot } from "./market";
+import type { Backend, NameLookup } from "./moves";
+import { availableBudget, professions } from "./profile";
 
-/**
- * The app: the sign-in form, then two pages once signed in: the best move
- * for the budget, and every move.
- */
 export function App({ backend, names }: { backend?: Backend; names?: NameLookup }) {
   const api = useMemo(() => backend ?? supabaseBackend(), [backend]);
   const lookup = useMemo(() => names ?? itemNames(), [names]);
-  const [signedIn, setSignedIn] = useState<boolean | null>(null);
-  const [choice, setChoice] = useState(savedChoice);
-  const [moves, setMoves] = useState<Move[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
+  const [signed, setSigned] = useState<boolean | null>(null);
   useEffect(() => {
-    api.signedIn().then(setSignedIn);
-    return api.onAuthChange(setSignedIn);
+    api.signedIn().then(setSigned);
+    return api.onAuthChange(setSigned);
   }, [api]);
-
-  const refresh = useCallback(() => {
-    setError(null);
-    return api
-      .moves(choice.budget, choice.strategy, choice.maxHours)
-      .then(setMoves)
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Failed"));
-  }, [api, choice]);
-
-  useEffect(() => {
-    if (signedIn) {
-      void refresh();
-    }
-  }, [signedIn, refresh]);
-
-  const choose = (next: Choice) => {
-    setChoice(next);
-    saveChoice(next);
-  };
-
-  const body = (page: (moves: Move[]) => ReactNode) => {
-    if (error !== null) {
-      return (
-        <p className="status error" role="alert">
-          {error}
-        </p>
-      );
-    }
-    return moves === null ? <p className="empty">Loading…</p> : page(moves);
-  };
-
   return (
     <>
       <header>
-        <h1 className="title">HDV moves</h1>
-        {signedIn && (
+        <h1 className="title">HDV · Draconiros</h1>
+        {signed && (
           <nav>
             <button type="button" onClick={() => api.signOut()}>
               Sign out
@@ -67,31 +29,135 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
           </nav>
         )}
       </header>
-      {signedIn === false && (
+      {signed === false && (
         <main className="single">
           <SignIn onSignIn={api.signIn.bind(api)} />
         </main>
       )}
-      {signedIn && (
-        <>
-          <Settings choice={choice} onChange={choose} />
-          <Pager
-            onRefresh={refresh}
-            pages={[
-              {
-                title: "Best move",
-                content: body((all) => (
-                  <BestMove moves={all} budget={choice.budget} names={lookup} />
-                )),
-              },
-              {
-                title: "All moves",
-                content: body((all) => <AllMoves moves={all} names={lookup} />),
-              },
-            ]}
-          />
-        </>
-      )}
+      {signed && <Dashboard api={api} names={lookup} />}
+    </>
+  );
+}
+
+function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
+  const [choice, setChoice] = useState(savedChoice);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [error, setError] = useState(false);
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [notice, setNotice] = useState("");
+  const [now, setNow] = useState(Date.now);
+  const [local, setLocal] = useState(false);
+  const request = useRef(0);
+  const refresh = useCallback(async () => {
+    const token = ++request.current;
+    try {
+      const data = await api.snapshot();
+      if (token !== request.current) return;
+      setSnapshot(data);
+      setNow(Date.now());
+      setError(false);
+    } catch {
+      if (token === request.current) setError(true);
+    }
+  }, [api]);
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => {
+      clearInterval(timer);
+      request.current++;
+    };
+  }, [refresh]);
+  const jobs = choice.profile.jobs;
+  useEffect(() => {
+    const controller = new AbortController();
+    setRecipes([]);
+    async function load() {
+      const failed: string[] = [];
+      for (const job of professions) {
+        const level = jobs[job];
+        if (!level) continue;
+        setNotice(`Loading ${job}…`);
+        try {
+          const rows = await catalogue(job, level, controller.signal);
+          if (controller.signal.aborted) return;
+          setRecipes((current) => current.concat(rows));
+        } catch {
+          if (controller.signal.aborted) return;
+          failed.push(job);
+        }
+      }
+      setNotice(failed.length ? `Unavailable recipes · ${failed.join(", ")}` : "");
+    }
+    void load();
+    return () => controller.abort();
+  }, [jobs]);
+  const budget = availableBudget(choice);
+  const rows = useMemo(() => (snapshot ? evidence(snapshot, now) : []), [snapshot, now]);
+  const result = useMemo(
+    () => calculate(rows, recipes, choice.profile, budget, local),
+    [rows, recipes, choice.profile, budget, local],
+  );
+  const message = error
+    ? "Could not load scans. Pull down to retry."
+    : !snapshot
+      ? "Loading scan…"
+      : !budget
+        ? "No kamas available. Check wallet and reserve."
+        : null;
+  return (
+    <>
+      <Settings
+        choice={choice}
+        onChange={(value) => {
+          saveChoice(value);
+          setChoice(value);
+        }}
+      />
+      <label className="include">
+        <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
+        Include unverified scans under 6h
+      </label>
+      <Pager
+        onRefresh={refresh}
+        pages={[
+          {
+            title: "Crafts",
+            content: (
+              <>
+                {notice && <p role="status">{notice}</p>}
+                {!Object.keys(jobs).length ? (
+                  <p className="empty">
+                    Add profession levels in Player settings to load your recipes.
+                  </p>
+                ) : message ? (
+                  <p>{message}</p>
+                ) : (
+                  <Offers names={names} deals={result.crafts} />
+                )}
+              </>
+            ),
+          },
+          {
+            title: "Split lots",
+            content: message ? <p>{message}</p> : <Offers names={names} deals={result.splits} />,
+          },
+          {
+            title: "Verify",
+            content: error ? (
+              <p>{message}</p>
+            ) : (
+              <Verify
+                rows={rows}
+                checks={snapshot?.checks ?? []}
+                missing={result.missing}
+                names={names}
+                request={api.requestCheck}
+              />
+            ),
+          },
+        ]}
+      />
     </>
   );
 }

@@ -22,7 +22,14 @@ fn help_lists_the_live_output_option() -> std::io::Result<()> {
     let output = run(&["--help"])?;
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for flag in ["--output", "--list-outputs", "--ocr-tool", "--scan-item", "--check-categories", "--top"] {
+    for flag in [
+        "--output",
+        "--list-outputs",
+        "--ocr-tool",
+        "--scan-item",
+        "--check-categories",
+        "--top",
+    ] {
         assert!(stdout.contains(flag), "{flag} missing from:\n{stdout}");
     }
     assert!(!stdout.contains("--json"));

@@ -77,6 +77,8 @@ impl Default for CaptureConfig {
 /// Everything one capture run needs, from the config and the command line.
 #[derive(Clone, Debug)]
 pub(crate) struct Options {
+    /// Notify the scanner only after the capture filter is installed.
+    pub(crate) ready: Option<std::sync::mpsc::Sender<()>>,
     /// Interface and port.
     pub(crate) config: CaptureConfig,
     /// Replay this pcap file instead of listening live.
@@ -126,6 +128,9 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
             .open()?
             .setnonblock()?;
         cap.filter(&filter, true)?;
+        if let Some(ready) = &options.ready {
+            let _ = ready.send(());
+        }
         pump(&mut cap, &mut sniffer, stop)?;
     }
     sniffer.summary();

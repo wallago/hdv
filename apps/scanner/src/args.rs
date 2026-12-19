@@ -13,6 +13,10 @@ use tracing::Level;
     about,
     rename_all_env = "screaming-snake",
 )]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Each switch represents a separate clap flag with explicit conflicts"
+)]
 pub struct Args {
     /// Increase logging verbosity (-v, -vv, -vvv).
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -20,7 +24,10 @@ pub struct Args {
     /// Path to the application config file (TOML).
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Named Wayland output for the selected scan mode.
+    /// Choose a specific Niri window (see --list-windows).
+    #[arg(long, requires = "output")]
+    pub window_id: Option<u64>,
+    /// Named Wayland output, or auto for the Dofus workspace.
     #[arg(
         long,
         value_name = "OUTPUT",
@@ -110,8 +117,9 @@ mod tests {
 
     #[test]
     fn rejects_live_scan_and_output_listing_together() {
-        assert!(Args::try_parse_from([
-            BIN, "--output", "DP-2", "--scan-item", "--list-outputs",
-        ]).is_err());
+        assert!(
+            Args::try_parse_from([BIN, "--output", "DP-2", "--scan-item", "--list-outputs",])
+                .is_err()
+        );
     }
 }

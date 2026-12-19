@@ -6,16 +6,16 @@ test("opens on the first page, and switches on a tab tap", () => {
   render(
     <Pager
       pages={[
-        { title: "Best move", content: <p>Buy list</p> },
-        { title: "All moves", content: <p>Every move</p> },
+        { title: "Crafts", content: <p>Buy list</p> },
+        { title: "Split lots", content: <p>Every move</p> },
       ]}
     />,
   );
-  expect(screen.getByRole("tab", { name: "Best move", selected: true })).toBeTruthy();
-  expect(screen.getByRole("tabpanel", { name: "Best move" }).textContent).toBe("Buy list");
-  fireEvent.click(screen.getByRole("tab", { name: "All moves" }));
-  expect(screen.getByRole("tab", { name: "All moves", selected: true })).toBeTruthy();
-  expect(screen.getByRole("tab", { name: "Best move", selected: false })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Crafts", selected: true })).toBeTruthy();
+  expect(screen.getByRole("tabpanel", { name: "Crafts" }).textContent).toBe("Buy list");
+  fireEvent.click(screen.getByRole("tab", { name: "Split lots" }));
+  expect(screen.getByRole("tab", { name: "Split lots", selected: true })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Crafts", selected: false })).toBeTruthy();
 });
 
 /** A finger going from (x, y) to (x + dx, y + dy) on `target`, then lifted. */
@@ -36,10 +36,10 @@ test("refreshes on a long pull down from the top of a page", async () => {
       onRefresh={async () => {
         refreshed += 1;
       }}
-      pages={[{ title: "Best move", content: <p>Buy list</p> }]}
+      pages={[{ title: "Crafts", content: <p>Buy list</p> }]}
     />,
   );
-  drag(screen.getByRole("tabpanel", { name: "Best move" }), 200, 100, 0, 200);
+  drag(screen.getByRole("tabpanel", { name: "Crafts" }), 200, 100, 0, 200);
   expect(refreshed).toBe(1);
   expect(screen.getByText("Refreshing…")).toBeTruthy();
   await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
@@ -52,10 +52,10 @@ test("leaves a short pull, a scroll up and a sideways swipe alone", () => {
       onRefresh={async () => {
         refreshed += 1;
       }}
-      pages={[{ title: "Best move", content: <p>Buy list</p> }]}
+      pages={[{ title: "Crafts", content: <p>Buy list</p> }]}
     />,
   );
-  const page = screen.getByRole("tabpanel", { name: "Best move" });
+  const page = screen.getByRole("tabpanel", { name: "Crafts" });
   drag(page, 200, 100, 0, 60);
   drag(page, 200, 400, 0, -250);
   drag(page, 300, 200, -200, 40);

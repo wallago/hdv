@@ -1,4 +1,5 @@
 [package]
+default-run = "hdv-scan"
 name = "hdv-scan"
 version = "0.1.7"
 description = "Live Dofus HDV category scanner."

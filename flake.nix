@@ -67,6 +67,7 @@
             grim
             tesseract
             wlrctl
+            zellij
           ];
 
           # Builds the Rust binaries with the same nightly as the dev shell

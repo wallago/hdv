@@ -7,6 +7,7 @@ use tracing::Level;
 #[derive(Clone, Debug, Default, Parser)]
 #[clap(
     version,
+    name = "hdv-sniffer",
     author = clap::crate_authors!("\n"),
     about,
     rename_all_env = "screaming-snake",
@@ -44,6 +45,22 @@ pub struct Args {
     /// Repeat it to look for several.
     #[arg(short, long, value_name = "NUMBER")]
     pub find: Vec<u64>,
+
+    /// Niri window ID passed to the scanner when several game windows are open.
+    #[arg(long, requires = "scan_output")]
+    pub window_id: Option<u64>,
+
+    /// Capture one complete item scan, then sync its final lot totals.
+    #[arg(long, conflicts_with = "read")]
+    pub scan_output: Option<String>,
+
+    /// Check one item against Astrub without running a scan.
+    #[arg(long, conflicts_with_all = ["read", "scan_output"])]
+    pub verify: Option<u32>,
+
+    /// Record a manual, unverified observation: ITEM LOT TOTAL.
+    #[arg(long, num_args = 3, conflicts_with_all = ["read", "scan_output", "verify"])]
+    pub manual: Vec<u64>,
 
     /// Save every item's average HDV price to this CSV file, when the game
     /// receives them (on opening the HDV).

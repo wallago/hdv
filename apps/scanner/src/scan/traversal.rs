@@ -67,7 +67,11 @@ pub(crate) struct Report {
 impl Report {
     /// Creates a report for an early stop before a confirmed start.
     fn empty(stop: Stop) -> Self {
-        Self { categories: Vec::new(), selection_attempts: Vec::new(), stop }
+        Self {
+            categories: Vec::new(),
+            selection_attempts: Vec::new(),
+            stop,
+        }
     }
 
     /// Returns the accumulated report with its final stop reason.
@@ -88,7 +92,11 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface, top: bool) -> R
     let mut indices = HashMap::new();
     let mut report = Report::empty(Stop::PageLimit);
     for step in 0..=MAX_STEPS {
-        let keys: HashSet<_> = page.categories.iter().map(|cat| normalize(&cat.name)).collect();
+        let keys: HashSet<_> = page
+            .categories
+            .iter()
+            .map(|cat| normalize(&cat.name))
+            .collect();
         let Some(position) = page.scroll else {
             return Ok(report.stopped(Stop::LostScrollbar));
         };
@@ -96,22 +104,34 @@ pub(crate) async fn scan(interface: &mut impl CategoryInterface, top: bool) -> R
         if overlap_missing && !position.at_bottom {
             return Ok(report.stopped(Stop::NoPageOverlap));
         }
-        let visible_names = page.categories.iter().map(|category| {
-            let mark = match category.checked {
-                Some(true) => 'x',
-                Some(false) => ' ',
-                None => '?',
-            };
-            format!("[{mark}] {}", category.name)
-        }).collect::<Vec<_>>().join("\n");
+        let visible_names = page
+            .categories
+            .iter()
+            .map(|category| {
+                let mark = match category.checked {
+                    Some(true) => 'x',
+                    Some(false) => ' ',
+                    None => '?',
+                };
+                format!("[{mark}] {}", category.name)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         tracing::info!("New category page\n{visible_names}");
-        let selection_stop =
-            verify_page_selection(interface, &mut page, position, &mut report.selection_attempts)
-                .await?;
+        let selection_stop = verify_page_selection(
+            interface,
+            &mut page,
+            position,
+            &mut report.selection_attempts,
+        )
+        .await?;
         if selection_stop.is_none() && !overlap_missing && !position.at_bottom && step < MAX_STEPS {
-            let checked_names = page.categories.iter()
+            let checked_names = page
+                .categories
+                .iter()
                 .map(|category| format!("[x] {}", category.name))
-                .collect::<Vec<_>>().join("\n");
+                .collect::<Vec<_>>()
+                .join("\n");
             tracing::info!("Category selections verified before scrolling\n{checked_names}");
         }
         previous_keys = keys;
@@ -155,7 +175,11 @@ async fn verify_page_selection(
     attempts: &mut Vec<String>,
 ) -> Result<Option<Stop>> {
     for _ in 0..2 {
-        if page.categories.iter().all(|category| category.checked == Some(true)) {
+        if page
+            .categories
+            .iter()
+            .all(|category| category.checked == Some(true))
+        {
             return Ok(None);
         }
 
@@ -193,7 +217,10 @@ async fn verify_page_selection(
         *page = next;
     }
 
-    let unverified = page.categories.iter().any(|category| category.checked != Some(true));
+    let unverified = page
+        .categories
+        .iter()
+        .any(|category| category.checked != Some(true));
     Ok(unverified.then_some(Stop::SelectionUnverified))
 }
 
@@ -204,12 +231,18 @@ async fn select_page(
     attempts: &mut Vec<String>,
 ) -> Result<()> {
     let mut clicked = HashSet::new();
-    for category in page.categories.iter().filter(|category| category.checked == Some(false)) {
+    for category in page
+        .categories
+        .iter()
+        .filter(|category| category.checked == Some(false))
+    {
         if !clicked.insert(normalize(&category.name)) {
             continue;
         }
         if clicked.len() > MAX_CLICKS_PER_PAGE {
-            return Err(Error::Ocr("too many unchecked categories in one frame".to_string()));
+            return Err(Error::Ocr(
+                "too many unchecked categories in one frame".to_string(),
+            ));
         }
         tracing::info!("Select category: {}", category.name);
         tracing::debug!(
@@ -267,7 +300,10 @@ fn validate_move(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::VecDeque, future::{Future, ready}};
+    use std::{
+        collections::VecDeque,
+        future::{Future, ready},
+    };
 
     use super::*;
     /// Recorded requests issued to the mock.
@@ -289,9 +325,11 @@ mod tests {
 
     impl CategoryInterface for Mock {
         fn observe(&mut self) -> impl Future<Output = Result<CategoryPage>> {
-            ready(self.frames.pop_front().unwrap_or_else(|| {
-                Err(Error::Ocr("HDV panel is no longer visible".to_string()))
-            }))
+            ready(
+                self.frames.pop_front().unwrap_or_else(|| {
+                    Err(Error::Ocr("HDV panel is no longer visible".to_string()))
+                }),
+            )
         }
 
         fn scroll(&mut self, direction: Direction) -> impl Future<Output = Result<()>> {
@@ -307,16 +345,28 @@ mod tests {
 
     /// Creates a capture with known labels and thumb position.
     fn page(names: &[&str], offset: u32, at_bottom: bool) -> CategoryPage {
-        let bounds = Rect { left: 10, top: 20, right: 30, bottom: 40 };
+        let bounds = Rect {
+            left: 10,
+            top: 20,
+            right: 30,
+            bottom: 40,
+        };
         CategoryPage {
-            categories: names.iter().map(|name| Category {
-                name: (*name).to_string(),
-                bounds,
-                checkbox: bounds,
-                checked: Some(true),
-                confidence: 90.0,
-            }).collect(),
-            scroll: Some(ScrollPosition { offset, at_top: offset == 0, at_bottom }),
+            categories: names
+                .iter()
+                .map(|name| Category {
+                    name: (*name).to_string(),
+                    bounds,
+                    checkbox: bounds,
+                    checked: Some(true),
+                    confidence: 90.0,
+                })
+                .collect(),
+            scroll: Some(ScrollPosition {
+                offset,
+                at_top: offset == 0,
+                at_bottom,
+            }),
             region: bounds,
         }
     }
@@ -328,14 +378,22 @@ mod tests {
                 Ok(page(&["Écorce", "Fruit"], 20, false)),
                 Ok(page(&["Aile", "Écorce"], 0, false)),
                 Ok(page(&[" ecorce ", "Fruit"], 20, true)),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
         let report = scan(&mut interface, true).await?;
-        let names = report.categories.iter().map(|cat| cat.name.as_str()).collect::<Vec<_>>();
+        let names = report
+            .categories
+            .iter()
+            .map(|cat| cat.name.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(names, ["Aile", " ecorce ", "Fruit"]);
         assert_eq!(report.stop, Stop::ReachedBottom);
-        assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
+        assert_eq!(
+            interface.input,
+            [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]
+        );
         Ok(())
     }
 
@@ -345,11 +403,16 @@ mod tests {
             frames: [
                 Ok(page(&["Écorce", "Fruit"], 20, false)),
                 Ok(page(&["Fruit", "Galet"], 40, true)),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
         let report = scan(&mut interface, false).await?;
-        let names = report.categories.iter().map(|cat| cat.name.as_str()).collect::<Vec<_>>();
+        let names = report
+            .categories
+            .iter()
+            .map(|cat| cat.name.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(names, ["Écorce", "Fruit", "Galet"]);
         assert_eq!(report.stop, Stop::ReachedBottom);
         assert_eq!(interface.input, [Input::Scroll(Direction::Down)]);
@@ -367,13 +430,17 @@ mod tests {
                     Ok(page(&["Aile"], 0, false)),
                     Ok(page(&["Aile"], 0, false)),
                     Ok(next),
-                ].into(),
+                ]
+                .into(),
                 input: Vec::new(),
             };
             let report = scan(&mut interface, true).await?;
             assert_eq!(report.stop, expected);
             assert_eq!(report.categories.len(), 1);
-            assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
+            assert_eq!(
+                interface.input,
+                [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]
+            );
         }
         Ok(())
     }
@@ -385,12 +452,16 @@ mod tests {
                 Ok(page(&["Aile"], 0, false)),
                 Ok(page(&["Aile"], 0, false)),
                 Err(Error::Ocr("HDV panel is no longer visible".to_string())),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
         let result = scan(&mut interface, true).await;
         assert!(result.is_err_and(|error| error.to_string().contains("HDV panel")));
-        assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]);
+        assert_eq!(
+            interface.input,
+            [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down)]
+        );
     }
 
     #[tokio::test]
@@ -421,14 +492,23 @@ mod tests {
                 Ok(bottom),
                 Ok(bottom_retry),
                 Ok(page(&bottom_names, 24, true)),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
 
         let report = scan(&mut interface, true).await?;
         assert_eq!(report.stop, Stop::ReachedBottom);
-        assert_eq!(report.selection_attempts, ["Aile", "Alliage", "Fleur", "Fleur"]);
-        assert!(report.categories.iter().all(|category| category.checked == Some(true)));
+        assert_eq!(
+            report.selection_attempts,
+            ["Aile", "Alliage", "Fleur", "Fleur"]
+        );
+        assert!(
+            report
+                .categories
+                .iter()
+                .all(|category| category.checked == Some(true))
+        );
         assert_eq!(
             interface.input,
             [
@@ -455,7 +535,8 @@ mod tests {
                 Ok(page(&["Aile"], 0, false)),
                 Ok(bottom),
                 Ok(page(&["Fleur"], 24, true)),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
 
@@ -465,7 +546,11 @@ mod tests {
         assert_eq!(report.categories[1].checked, Some(true));
         assert_eq!(
             interface.input,
-            [Input::Scroll(Direction::Up), Input::Scroll(Direction::Down), Input::Click(last)]
+            [
+                Input::Scroll(Direction::Up),
+                Input::Scroll(Direction::Down),
+                Input::Click(last)
+            ]
         );
         Ok(())
     }
@@ -480,7 +565,8 @@ mod tests {
                 Ok(page(&["Œil"], 0, true)),
                 Ok(initial),
                 Ok(page(&["il"], 0, true)),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
 
@@ -488,7 +574,10 @@ mod tests {
         assert_eq!(report.stop, Stop::ReachedBottom);
         assert_eq!(report.categories[0].checked, Some(true));
         assert_eq!(report.selection_attempts, ["Œil"]);
-        assert_eq!(interface.input, [Input::Scroll(Direction::Up), Input::Click(checkbox)]);
+        assert_eq!(
+            interface.input,
+            [Input::Scroll(Direction::Up), Input::Click(checkbox)]
+        );
         Ok(())
     }
 
@@ -501,7 +590,8 @@ mod tests {
                 Ok(page(&["Aile"], 0, false)),
                 Ok(page(&["Aile"], 0, false)),
                 Ok(page(&["Aile"], 0, false)),
-            ].into(),
+            ]
+            .into(),
             input: Vec::new(),
         };
         interface.frames[1] = Ok(page(&["Aile"], 0, false));

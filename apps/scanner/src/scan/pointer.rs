@@ -1,6 +1,8 @@
 //! Wayland pointer movement, scrolling, and checkbox clicks.
 
-use std::{collections::HashMap, fmt::Display, io::ErrorKind, process::Command, thread, time::Duration};
+use std::{
+    collections::HashMap, fmt::Display, io::ErrorKind, process::Command, thread, time::Duration,
+};
 
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum,
@@ -12,7 +14,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-use crate::prelude::*;
+use crate::{prelude::*, scan::focus::Game};
 
 /// Positions and dimensions from the same full-output screenshot.
 #[derive(Clone, Copy, Debug)]
@@ -33,32 +35,33 @@ pub(crate) enum Direction {
 }
 
 /// Moves the pointer to the category panel and sends twelve wheel notches.
-pub(crate) fn scroll(output_name: &str, target: Target, direction: Direction) -> Result<()> {
+pub(crate) fn scroll(game: &Game, target: Target, direction: Direction) -> Result<()> {
     let steps = match direction {
         Direction::Up => -12,
         Direction::Down => 12,
     };
-    move_pointer(output_name, target, Some(steps))
+    move_pointer(game, target, Some(steps))
 }
 
 /// Moves the pointer to the results pane and sends eight downward wheel notches.
-pub(crate) fn scroll_results(output_name: &str, target: Target) -> Result<()> {
-    move_pointer(output_name, target, Some(8))
+pub(crate) fn scroll_results(game: &Game, target: Target) -> Result<()> {
+    move_pointer(game, target, Some(8))
 }
 
 /// Moves to the checkbox and uses the seat pointer to left-click it.
-pub(crate) fn click(output_name: &str, target: Target, settle_ms: u64) -> Result<()> {
+pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
     tracing::debug!(
-        output = output_name,
+        output = %game.output,
         point = ?target.point,
         screenshot_size = ?target.pixels,
         "Moving pointer to category checkbox"
     );
-    move_pointer(output_name, target, None)?;
+    move_pointer(game, target, None)?;
     tracing::debug!(wait_ms = settle_ms, "Wayland pointer move acknowledged");
     if settle_ms != 0 {
         thread::sleep(Duration::from_millis(settle_ms));
     }
+    game.check()?;
     tracing::debug!("Running wlrctl pointer click left");
     let result = Command::new("wlrctl")
         .args(["pointer", "click", "left"])
@@ -87,16 +90,19 @@ pub(crate) fn click(output_name: &str, target: Target, settle_ms: u64) -> Result
 }
 
 /// Moves on the named Wayland output and optionally sends a wheel event.
-fn move_pointer(output_name: &str, target: Target, steps: Option<i32>) -> Result<()> {
+fn move_pointer(game: &Game, target: Target, steps: Option<i32>) -> Result<()> {
+    let output_name = game.output.as_str();
     let (x, y) = target.point;
     let (width, height) = target.pixels;
     if x >= width || y >= height {
-        return Err(Error::Input("category pointer target is outside the screenshot".to_string()));
+        return Err(Error::Input(
+            "category pointer target is outside the screenshot".to_string(),
+        ));
     }
 
     let connection = Connection::connect_to_env().map_err(wayland_error)?;
-    let (globals, mut queue) = registry_queue_init::<RegistryState>(&connection)
-        .map_err(wayland_error)?;
+    let (globals, mut queue) =
+        registry_queue_init::<RegistryState>(&connection).map_err(wayland_error)?;
     let handle = queue.handle();
     let manager: ZwlrVirtualPointerManagerV1 =
         globals.bind(&handle, 2..=2, ()).map_err(wayland_error)?;
@@ -105,22 +111,35 @@ fn move_pointer(output_name: &str, target: Target, steps: Option<i32>) -> Result
             .filter(|global| global.interface == "wl_output" && global.version >= 4)
             .map(|global| {
                 let output: wl_output::WlOutput =
-                    globals.registry().bind(global.name, 4, &handle, global.name);
+                    globals
+                        .registry()
+                        .bind(global.name, 4, &handle, global.name);
                 (global.name, output)
             })
             .collect::<Vec<_>>()
     });
     let mut state = RegistryState::default();
     queue.roundtrip(&mut state).map_err(wayland_error)?;
-    let (id, output) = outputs.iter().find(|(id, _)| {
-        state.outputs.get(id).is_some_and(|info| info.name.as_deref() == Some(output_name))
-    }).ok_or_else(|| Error::Input(format!("Wayland output '{output_name}' is unavailable")))?;
-    if !state.outputs.get(id).is_some_and(|info| info.normal_transform) {
+    let (id, output) = outputs
+        .iter()
+        .find(|(id, _)| {
+            state
+                .outputs
+                .get(id)
+                .is_some_and(|info| info.name.as_deref() == Some(output_name))
+        })
+        .ok_or_else(|| Error::Input(format!("Wayland output '{output_name}' is unavailable")))?;
+    if !state
+        .outputs
+        .get(id)
+        .is_some_and(|info| info.normal_transform)
+    {
         return Err(Error::Input(format!(
             "auto-scroll requires an unrotated, unmirrored output ('{output_name}')"
         )));
     }
 
+    game.check()?;
     let pointer = manager.create_virtual_pointer_with_output(None, Some(output), &handle, ());
     pointer.motion_absolute(0, x, y, width, height);
     pointer.frame();
