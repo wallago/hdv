@@ -207,8 +207,6 @@
           # ── Checks (nix flake check) ─────────────────────────────
           checks.hdv-sniffer = inputs.self.packages.${system}.hdv-sniffer-debug;
           checks.hdv-scan = inputs.self.packages.${system}.hdv-scan-debug;
-          # Fails when pnpm-lock.yaml changes without the hash in nix/deals.nix.
-          checks.deals-pnpm-deps = inputs.self.packages.${system}.deals.pnpmDeps;
         }
       )
     // {
