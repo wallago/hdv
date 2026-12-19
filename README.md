@@ -2,7 +2,7 @@
 
 Personal Dofus HDV price tracker.
 
-[How scans and price comparisons work](docs/behavior.md) · [Setup guide](docs/mobile-market.md)
+[Draconiros setup, scanning and mobile price checks](docs/behavior.md)
 
 ## Development environment
 

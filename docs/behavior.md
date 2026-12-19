@@ -1,13 +1,39 @@
-# How HDV works on Draconiros
+# HDV on Draconiros
 
-[Set up Linux and Supabase](mobile-market.md) once. For each scan, open the HDV
-results you want in Dofus, run `hdv-session` on Linux and press **Enter** in
-Zellij. Leave the game focused until scanning finishes. On your phone, pull
-down to refresh after the price checks finish.
+Linux collects market prices. The phone compares crafts and split lots using
+your budget and professions. The app never places orders or publishes prices
+to Astrub. Profit assumes every listing sells at the displayed price.
 
-**Linux collects prices. The phone compares listings.** The app never places
-orders or publishes prices to Astrub. Profit assumes every listing sells at
-the displayed price.
+## One-time setup
+
+1. Import the HDV NixOS module, enable `programs.hdv.session = true;` and rebuild.
+2. Copy the [sniffer configuration](../apps/sniffer/config.example.toml) to
+   `~/.config/hdv/config.toml`. Use the same Supabase project as the phone.
+   Keep the secret key on Linux in a file your user can read.
+3. Sign in on the phone with an owner account and save your **Player settings**.
+   Use a dedicated Draconiros project because captured lots have no server ID.
+
+## Run a scan
+
+Open the results you want in Dofus, then run this on Linux.
+
+```sh
+hdv-session
+```
+
+Press **Enter** in Zellij. Leave Dofus focused until scanning finishes.
+After the price checks finish, pull down to refresh on your phone.
+
+```mermaid
+flowchart TD
+    A["Press Enter in Zellij"] --> B["Start capture and focus Dofus"]
+    B --> C["Scan the selected HDV results"]
+    C --> D{"Scan completed with prices?"}
+    D -->|No| E["Stop without syncing"]
+    D -->|Yes| F["Save locally and upload to Supabase"]
+    F --> G["Read Astrub prices and cache results"]
+    G --> H["Refresh the phone to compare listings"]
+```
 
 ## What happens during a scan
 
@@ -132,5 +158,5 @@ prove every price was verified.
 ## Implementation references
 
 - [Launcher](../apps/scanner/src/bin/hdv-session.rs) and [Niri focus checks](../apps/scanner/src/scan/focus.rs)
-- [Capture and sync](../apps/sniffer/src/session.rs) and [market snapshot](../supabase/migrations/20261218180000_scan_market.sql)
+- [Capture and sync](../apps/sniffer/src/session.rs)
 - [Price status](../apps/web/src/checks.ts), [budget](../apps/web/src/profile.ts) and [profit calculations](../apps/web/src/market.ts)
