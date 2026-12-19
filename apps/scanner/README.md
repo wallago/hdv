@@ -18,10 +18,13 @@ The scanner targets the center of the row, waits 350 ms, checks focus and runs
 `wlrctl pointer click left` once. Use `-vv` to see the command and exit status.
 Add `--x11-click` to use xdotool on the selected Xwayland display instead.
 
-To test a single row, run `hdv-scan --output auto --scan-item --probe-item -vv`.
-Keep the mouse still. The probe skips the title click, hovers for five seconds,
-clicks once, waits two seconds and checks the detail panel. It stops before
-opening charts or scrolling. A failed check exits with an error.
+To test two rows, run `hdv-scan --output auto --scan-item --probe-item -vv`.
+Keep the mouse still. The probe selects the first two distinct visible items.
+For each it hovers for five seconds, left-clicks once, waits two seconds and
+checks the panel. It locates the second item again even if the first check
+fails. It skips title clicks, charts and scrolling. It stops if the second
+target is missing or overlaps the first row. The final count reports visible
+price labels only. A missing label makes the probe exit with an error.
 The scanner checks the price label on the left to confirm the detail panel.
 
 Open the game and its HDV list. Run `hdv-session` and press Enter in Zellij.

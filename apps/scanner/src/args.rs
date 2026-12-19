@@ -38,7 +38,7 @@ pub struct Args {
     /// Scan item results and visit available price charts.
     #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
     pub scan_items: bool,
-    /// Click only the first visible item, pause for inspection and stop before charts.
+    /// Left-click two distinct visible items once each and stop before charts.
     #[arg(long, requires = "scan_items", conflicts_with_all = ["top", "check_categories"])]
     pub probe_item: bool,
     /// Use xdotool for item clicks inside rootful Xwayland instead of wlrctl.

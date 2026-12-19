@@ -27,6 +27,15 @@ pub(crate) struct ItemRow {
     pub chart_visited: bool,
 }
 
+/// Only probe another named item on a separate row below the first.
+pub(crate) fn next_probe_row(first: &ItemRow, page: &[ItemRow]) -> Option<usize> {
+    let name = first.visit_key().0;
+    page.iter().position(|row| {
+        let candidate = row.visit_key().0;
+        row.bounds.top >= first.bounds.bottom && !candidate.is_empty() && candidate != name
+    })
+}
+
 /// Captures the results column containing item icons and names.
 pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
     let width = region.right - region.left;
@@ -540,9 +549,8 @@ mod tests {
     use super::*;
     use crate::scan::types::OcrWord;
 
-    #[test]
-    fn matches_visited_items_across_ocr_spacing_and_accents() {
-        let row = |name: &str| ItemRow {
+    fn row(name: &str) -> ItemRow {
+        ItemRow {
             name: name.to_string(),
             category: "Fruit".to_string(),
             bounds: Rect {
@@ -553,7 +561,28 @@ mod tests {
             },
             chart_button: None,
             chart_visited: false,
-        };
+        }
+    }
+
+    #[test]
+    fn probe_skips_overlapping_and_duplicate_rows() {
+        let first = row("Kouartz");
+        let mut duplicate = row("Kou artz");
+        duplicate.bounds.top = 2;
+        duplicate.bounds.bottom = 3;
+        let mut second = row("Kobalite");
+        assert_eq!(next_probe_row(&first, &[]), None);
+        assert_eq!(next_probe_row(&first, std::slice::from_ref(&second)), None);
+        second.bounds.top = 4;
+        second.bounds.bottom = 5;
+        assert_eq!(
+            next_probe_row(&first, &[duplicate, second, row("Ferrite")]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn matches_visited_items_across_ocr_spacing_and_accents() {
         assert_eq!(row("Riz Cola").visit_key(), row("RizCola").visit_key());
         assert_eq!(row("Blé d’Or").visit_key(), row("ble d'or").visit_key());
         assert_ne!(row("Blé").visit_key(), row("Citron").visit_key());

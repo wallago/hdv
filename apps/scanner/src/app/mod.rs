@@ -135,6 +135,72 @@ fn page_summary(
         .join("\n")
 }
 
+/// Re-read the list between left-clicks so an expanded detail cannot become a target.
+async fn probe_items(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    image: &scan::hdv::Screenshot,
+) -> Result<()> {
+    let args = interface.args;
+    let unit = panel.title.bottom - panel.title.top;
+    let mut page =
+        scan::items::recognize(image, panel.results, unit, &args.ocr_tool, &args.language).await?;
+    let (first, rest) = page
+        .split_first_mut()
+        .ok_or_else(|| Error::Ocr("No item to probe".into()))?;
+    let index = scan::items::next_probe_row(first, rest)
+        .ok_or_else(|| Error::Ocr("Probe needs two distinct visible items".into()))?;
+    let wanted = rest[index].visit_key();
+    let mut cache = None;
+    let one = visit_item(
+        interface,
+        panel,
+        first,
+        image.dimensions(),
+        &mut cache,
+        None,
+    )
+    .await?;
+    tracing::info!(item = %first.name, price_label_visible = one, "Probe 1/2");
+
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let current = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&current)?;
+    let mut rows = scan::items::recognize(
+        &current,
+        panel.results,
+        unit,
+        &args.ocr_tool,
+        &args.language,
+    )
+    .await?;
+    let second = rows
+        .iter_mut()
+        .find(|row| row.bounds.top >= first.bounds.bottom && row.visit_key() == wanted)
+        .ok_or_else(|| {
+            Error::Ocr("Second probe item moved or disappeared. Stopped after one click".into())
+        })?;
+    let two = visit_item(
+        interface,
+        panel,
+        second,
+        current.dimensions(),
+        &mut cache,
+        None,
+    )
+    .await?;
+    tracing::info!(item = %second.name, price_label_visible = two, "Probe 2/2");
+    let count = u8::from(one) + u8::from(two);
+    tracing::info!("Probe complete. Left price label visible after {count}/2 clicks");
+    if count < 2 {
+        return Err(Error::Ocr(format!(
+            "Left price label missing after {} of 2 clicks",
+            2 - count
+        )));
+    }
+    Ok(())
+}
+
 /// Visits the items in the results pane and opens their charts when available.
 #[allow(clippy::print_stdout)]
 async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()> {
@@ -142,6 +208,9 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     let (mut image, panel, wheel_target) = prepare_results(interface).await?;
     let unit = panel.title.bottom - panel.title.top;
     let region = panel.results;
+    if args.probe_item {
+        return probe_items(interface, &panel, &image).await;
+    }
     let mut items = Vec::new();
     let mut visited = HashSet::new();
     let mut unverified = HashSet::new();
@@ -182,16 +251,6 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
                 chart_visited = item.chart_visited,
                 "Finished item visit"
             );
-            if args.probe_item {
-                tracing::info!(item = %item.name, confirmed, "Probe complete. No further clicks or scrolling");
-                return if confirmed {
-                    Ok(())
-                } else {
-                    Err(Error::Ocr(
-                        "One left-click sent, but the left detail panel was not confirmed".into(),
-                    ))
-                };
-            }
             if confirmed {
                 visited.insert(key);
             } else {
