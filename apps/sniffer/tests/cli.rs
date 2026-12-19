@@ -36,6 +36,9 @@ fn help_lists_the_flags() -> std::io::Result<()> {
         "--read",
         "--find",
         "--averages",
+        "--scan-output",
+        "--verify",
+        "--manual",
     ] {
         assert!(stdout.contains(flag), "{flag} missing from:\n{stdout}");
     }

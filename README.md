@@ -2,6 +2,8 @@
 
 Personal Dofus HDV price tracker.
 
+[Draconiros setup, scanning and mobile price checks](docs/behavior.md)
+
 ## Development environment
 
 Every tool comes from the Nix flake. Enter the dev shell with:

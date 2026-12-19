@@ -12,6 +12,7 @@ let
 in
 {
   options.programs.hdv = {
+    session = lib.mkEnableOption "the HDV Zellij session with Draconiros price checks";
     scan = lib.mkEnableOption "the HDV scanner";
     sniffer = lib.mkEnableOption "the HDV sniffer, allowed to capture without root";
     deals = {
@@ -25,6 +26,13 @@ in
   };
 
   config = lib.mkMerge [
+    (lib.mkIf cfg.session {
+      programs.hdv = {
+        scan = true;
+        sniffer = true;
+      };
+      environment.systemPackages = [ pkgs.zellij ];
+    })
     (lib.mkIf cfg.scan {
       environment.systemPackages = [ hdvPkgs.hdv-scan ];
     })

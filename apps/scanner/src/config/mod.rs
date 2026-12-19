@@ -37,8 +37,7 @@ impl Config {
     pub(crate) fn from_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
             .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-        toml::from_str(&raw)
-            .map_err(|error| Error::Config(format!("{}: {error}", path.display())))
+        toml::from_str(&raw).map_err(|error| Error::Config(format!("{}: {error}", path.display())))
     }
 }
 

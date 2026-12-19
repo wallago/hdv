@@ -1,0 +1,190 @@
+import { useState } from "react";
+import type { Observation } from "../checks";
+import type { Deal, Offer } from "../market";
+import { kamas, type NameLookup } from "../moves";
+import { ItemName } from "./ItemName";
+
+function key(offer: Offer) {
+  return `${offer.item_id}/${offer.lot_size}`;
+}
+
+export function Offers({ names, deals }: { names: NameLookup; deals: Deal[] }) {
+  const [limit, setLimit] = useState(15);
+  if (!deals.length)
+    return (
+      <p className="empty">
+        No positive spread within your budget. Open Verify to check missing prices.
+      </p>
+    );
+  return (
+    <section className="offers">
+      <p className="hint">
+        Each option uses current listings. Confirm stock and price before buying. Profit requires
+        every lot to sell.
+      </p>
+      {deals
+        .slice(0, limit)
+        .map(({ recipe, sale, profit, buys, cost, fee, listings, roi, verified }) => (
+          <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
+            <small>
+              {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
+              {verified ? "Verified" : <em>Unverified · check in game</em>}
+            </small>
+            <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
+            <div className="metrics">
+              <div>
+                Cost<strong>{kamas(cost)} K</strong>
+              </div>
+              <div>
+                HDV fee<strong>{kamas(fee)} K</strong>
+              </div>
+              <div>
+                Net profit<strong className="net">+{kamas(profit)} K</strong>
+              </div>
+            </div>
+            <p>
+              List {listings} × lot of {sale.lot_size} at {kamas(sale.price)} K each ·{" "}
+              {(roi * 100).toFixed(1)}% ROI
+            </p>
+            <details open={!recipe}>
+              <summary>Shopping list · {buys.length} lines</summary>
+              {buys.map(({ offer, count }) => (
+                <div className="purchase" key={key(offer)}>
+                  <ItemName itemId={offer.item_id} lookup={names} /> · {count} × lot of{" "}
+                  {offer.lot_size} at {kamas(offer.price)} K
+                  {recipe && (
+                    <small>
+                      Need {recipe.ingredients.find((i) => i.id === offer.item_id)?.quantity} units
+                      total
+                    </small>
+                  )}
+                </div>
+              ))}
+            </details>
+          </article>
+        ))}
+      {deals.length > limit && (
+        <button type="button" className="chip" onClick={() => setLimit(limit + 15)}>
+          Show more
+        </button>
+      )}
+    </section>
+  );
+}
+
+export function Verify({
+  rows,
+  checks,
+  missing,
+  names,
+  request,
+}: {
+  rows: Offer[];
+  checks: Observation[];
+  missing: [number, number][];
+  names: NameLookup;
+  request: (id: number) => Promise<void>;
+}) {
+  const [limit, setLimit] = useState(15);
+  const [results, setResults] = useState<Record<number, string>>({});
+  const counts = new Map(missing);
+  const ids = [
+    ...new Set([
+      ...counts.keys(),
+      ...checks.filter((row) => row.source === "manual").map((row) => row.item_id),
+      ...rows.filter((row) => row.status !== "Verified").map((row) => row.item_id),
+    ]),
+  ];
+  const [query, setQuery] = useState("");
+  const shown = query ? [Number(query)] : ids.slice(0, limit);
+  async function queue(id: number) {
+    let message = "Queued for the next completed scan";
+    try {
+      await request(id);
+    } catch {
+      message = "Unable to queue. Try again.";
+    }
+    setResults((previous) => ({ ...previous, [id]: message }));
+  }
+  return (
+    <section className="offers">
+      <p className="hint">
+        Scan the items that unlock the most recipes first. The selling price needs a ×1 listing.
+      </p>
+      <input
+        aria-label="Item ID"
+        placeholder="Find item by ID"
+        inputMode="numeric"
+        value={query}
+        onChange={(e) => {
+          if (/^\d{0,9}$/.test(e.target.value)) setQuery(e.target.value);
+        }}
+      />
+      {shown.map((id) => (
+        <article key={id}>
+          <small>
+            #{id} · {counts.get(id) ?? 0} affected recipes
+          </small>
+          <h3>
+            <ItemName itemId={id} lookup={names} />
+          </h3>
+          {rows
+            .filter((row) => row.item_id === id)
+            .map((row) => (
+              <div className="purchase" key={key(row)}>
+                <strong>
+                  ×{row.lot_size} · {row.status}
+                </strong>
+                <small>
+                  HDV {kamas(row.price)} K · {new Date(row.seen_at).toLocaleString()}
+                </small>
+                <small>
+                  Astrub {row.remote?.price ? kamas(row.remote.price) : "—"} K ·{" "}
+                  {row.remote?.recorded_at
+                    ? new Date(row.remote.recorded_at).toLocaleString()
+                    : "Unknown date"}
+                </small>
+                {row.manual?.price && (
+                  <small>Manual · {kamas(row.manual.price)} K · unverified</small>
+                )}
+              </div>
+            ))}
+          {checks
+            .filter(
+              (check) =>
+                check.item_id === id &&
+                check.price &&
+                !rows.some((row) => row.item_id === id && row.lot_size === check.lot_size),
+            )
+            .map((check) => (
+              <div className="purchase" key={check.source + check.lot_size}>
+                ×{check.lot_size} · {check.source} · {kamas(check.price ?? 0)} K · unverified
+                <small>
+                  No recent scan ·{" "}
+                  {check.recorded_at
+                    ? new Date(check.recorded_at).toLocaleString()
+                    : "Unknown date"}
+                </small>
+              </div>
+            ))}
+          <button className="chip" type="button" disabled={!id} onClick={() => void queue(id)}>
+            Check Astrub
+          </button>
+          <small role="status">{results[id]}</small>
+          <details>
+            <summary>Manual Linux command</summary>
+            <code>hdv-sniffer --manual {id} LOT TOTAL</code>
+            <p>
+              Replace LOT with 1, 10, 100 or 1000 and TOTAL with the full price. Rescan to verify.
+            </p>
+          </details>
+        </article>
+      ))}
+      {!query && ids.length > limit && (
+        <button className="chip" type="button" onClick={() => setLimit(limit + 15)}>
+          Show more
+        </button>
+      )}
+    </section>
+  );
+}

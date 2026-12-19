@@ -6,7 +6,7 @@ use crate::{
     prelude::*,
     scan::{
         capture,
-        hdv::{Rect, Screenshot, TitleAnchor, luminance, normalize, title_seam},
+        hdv::{Rect, Screenshot, TitleAnchor, compare_masks, luminance, normalize, title_seam},
         ocr,
         types::OcrLine,
     },
@@ -40,9 +40,12 @@ pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
 impl ItemRow {
     /// Identifies a visited item independently of its position on the page.
     pub(crate) fn visit_key(&self) -> (String, String) {
-        let key = |text: &str| normalize(text).chars()
-            .filter(|character| character.is_alphanumeric())
-            .collect();
+        let key = |text: &str| {
+            normalize(text)
+                .chars()
+                .filter(|character| character.is_alphanumeric())
+                .collect()
+        };
         (key(&self.name), key(&self.category))
     }
 }
@@ -57,7 +60,9 @@ pub(crate) async fn recognize(
 ) -> Result<Vec<ItemRow>> {
     let rows = card_rows(image, region, title_height);
     if rows.is_empty() {
-        return Err(Error::Ocr("no complete item cards found in the HDV results pane".to_string()));
+        return Err(Error::Ocr(
+            "no complete item cards found in the HDV results pane".to_string(),
+        ));
     }
     let text_region = item_text_region(region);
     let crop = image.grayscale_crop(text_region)?;
@@ -80,7 +85,9 @@ pub(crate) async fn recognize(
         }
     }
     if items.is_empty() {
-        return Err(Error::Ocr("no item names matched the visible HDV result cards".to_string()));
+        return Err(Error::Ocr(
+            "no item names matched the visible HDV result cards".to_string(),
+        ));
     }
     Ok(items)
 }
@@ -90,10 +97,14 @@ fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
     let width = region.right - region.left;
     let probes = [4, 5, 6].map(|column| region.left + column * width / 10);
     let is_card = |y| {
-        probes.iter().filter(|&&x| {
-            let [red, _, blue] = image.pixel(x, y);
-            red >= 38 && blue.saturating_sub(red) >= 22
-        }).count() >= 2
+        probes
+            .iter()
+            .filter(|&&x| {
+                let [red, _, blue] = image.pixel(x, y);
+                red >= 38 && blue.saturating_sub(red) >= 22
+            })
+            .count()
+            >= 2
     };
 
     let mut rows = Vec::new();
@@ -105,7 +116,11 @@ fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
             && top != region.top
             && y - top >= title_height.saturating_mul(2)
         {
-            rows.push(Rect { top, bottom: y, ..region });
+            rows.push(Rect {
+                top,
+                bottom: y,
+                ..region
+            });
         }
     }
     let mut heights: Vec<_> = rows.iter().map(|row| row.bottom - row.top).collect();
@@ -141,7 +156,8 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
                 top: word.top,
                 right: word.left.saturating_add(word.width),
                 bottom: word.top.saturating_add(word.height),
-            }.from_ocr_crop(crop);
+            }
+            .to_screen_rect(crop);
             let center_y = u32::midpoint(bounds.top, bounds.bottom);
             if name_column.contains(&bounds.left)
                 && (row.top..row.bottom).contains(&center_y)
@@ -161,8 +177,18 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
     if text_rows.is_empty() {
         return None;
     }
-    let name = text_rows.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ");
-    Some(ItemRow { name, category, bounds: row, chart_button: None, chart_visited: false })
+    let name = text_rows
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(ItemRow {
+        name,
+        category,
+        bounds: row,
+        chart_button: None,
+        chart_visited: false,
+    })
 }
 
 /// Result of inspecting the item detail panel.
@@ -196,13 +222,20 @@ pub(crate) async fn chart_button(
         bottom: title.bottom.saturating_add(9 * unit).min(height),
     };
     if detail.left >= detail.right || detail.top >= detail.bottom {
-        return Err(Error::Ocr("no room for the item detail panel beside the HDV".to_string()));
+        return Err(Error::Ocr(
+            "no room for the item detail panel beside the HDV".to_string(),
+        ));
     }
 
     let crop = image.grayscale_crop(detail)?;
     let result = ocr::recognize(program, language, &crop).await?;
     let Some(price) = price_label(&result.lines, detail) else {
-        let text = result.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n");
+        let text = result
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         return Ok(ChartButton::Unconfirmed { crop, text });
     };
     let center_y = u32::midpoint(price.top, price.bottom);
@@ -213,8 +246,7 @@ pub(crate) async fn chart_button(
     let bottom = center_y.saturating_add(unit).min(detail.bottom);
     let bright = |x, y| {
         let pixel @ [red, green, blue] = image.pixel(x, y);
-        luminance(pixel) >= 140
-            && red.max(green).max(blue) - red.min(green).min(blue) <= 45
+        luminance(pixel) >= 140 && red.max(green).max(blue) - red.min(green).min(blue) <= 45
     };
 
     let mut button: Option<(u32, u32)> = None;
@@ -227,7 +259,9 @@ pub(crate) async fn chart_button(
             let point = (x + span / 2, y - span / 2);
             if let Some((previous_x, previous_y)) = button {
                 if previous_x.abs_diff(point.0) > span || previous_y.abs_diff(point.1) > span {
-                    return Err(Error::Ocr("found multiple chart icon candidates".to_string()));
+                    return Err(Error::Ocr(
+                        "found multiple chart icon candidates".to_string(),
+                    ));
                 }
             } else {
                 button = Some(point);
@@ -247,12 +281,10 @@ fn price_label(lines: &[OcrLine], crop: Rect) -> Option<Rect> {
                 "prixmoyen" => index,
                 label if label.starts_with("prixmoyen:") => index,
                 "prix" => {
-                    let Some(_) = line.words.get(index + 1)
-                        .filter(|word| {
-                            let text = normalize(&word.text);
-                            text == "moyen" || text.starts_with("moyen:")
-                        })
-                    else {
+                    let Some(_) = line.words.get(index + 1).filter(|word| {
+                        let text = normalize(&word.text);
+                        text == "moyen" || text.starts_with("moyen:")
+                    }) else {
                         continue;
                     };
                     index + 1
@@ -263,17 +295,24 @@ fn price_label(lines: &[OcrLine], crop: Rect) -> Option<Rect> {
                 .iter()
                 .skip_while(|word| !word.text.chars().any(char::is_alphanumeric))
                 .take_while(|word| {
-                    word.text.trim_start().starts_with(|character: char| character.is_ascii_digit())
+                    word.text
+                        .trim_start()
+                        .starts_with(|character: char| character.is_ascii_digit())
                 })
                 .last()
                 .unwrap_or(&line.words[label_end]);
-            return Some(Rect {
-                left: left.left,
-                top: left.top.min(right.top),
-                right: right.left.saturating_add(right.width),
-                bottom: left.top.saturating_add(left.height)
-                    .max(right.top.saturating_add(right.height)),
-            }.from_ocr_crop(crop));
+            return Some(
+                Rect {
+                    left: left.left,
+                    top: left.top.min(right.top),
+                    right: right.left.saturating_add(right.width),
+                    bottom: left
+                        .top
+                        .saturating_add(left.height)
+                        .max(right.top.saturating_add(right.height)),
+                }
+                .to_screen_rect(crop),
+            );
         }
     }
     None
@@ -284,23 +323,28 @@ fn has_chart_axes(x: u32, y: u32, span: u32, bright: impl Fn(u32, u32) -> bool) 
     let support = (span * 3 / 4) as usize;
     (0..span).filter(|&offset| bright(x, y - offset)).count() >= support
         && (0..span).filter(|&offset| bright(x + offset, y)).count() >= support
-        && (3..span).any(|dx| {
-            (3..span).any(|dy| bright(x + dx, y - dy))
-        })
+        && (3..span).any(|dx| (3..span).any(|dy| bright(x + dx, y - dy)))
 }
 
 /// Title pixels and close position from a confirmed market chart.
 pub(crate) struct CachedChart {
+    /// Screen bounds of the chart title.
     title: Rect,
+    /// Reference mask of the title.
     title_pixels: Vec<u8>,
+    /// Output size at detection.
     dimensions: (u32, u32),
+    /// Center of the close button.
     close: (u32, u32),
+    /// Optional regional capture for faster checks.
     header: Option<ChartHeader>,
 }
 
 /// Reference image captured through the same logical region as later samples.
 struct ChartHeader {
+    /// Logical region passed to grim.
     geometry: String,
+    /// Reference mask of the header strip.
     pixels: Vec<u8>,
 }
 
@@ -340,10 +384,7 @@ impl CachedChart {
         if current.len() != header.pixels.len() {
             return Ok(None);
         }
-        let ink = header.pixels.iter().filter(|&&pixel| pixel == 0).count();
-        let changed = header.pixels.iter().zip(&current)
-            .filter(|&(before, after)| before != after)
-            .count();
+        let (ink, changed, _) = compare_masks(&header.pixels, &current);
         Ok((changed <= ink / 4).then_some(self.close))
     }
 
@@ -356,10 +397,7 @@ impl CachedChart {
         if current.len() != header.pixels.len() {
             return Ok(false);
         }
-        let ink = header.pixels.iter().filter(|&&pixel| pixel == 0).count();
-        let missing = header.pixels.iter().zip(&current)
-            .filter(|&(&before, &after)| before == 0 && after != 0)
-            .count();
+        let (ink, _, missing) = compare_masks(&header.pixels, &current);
         Ok(missing > ink / 2)
     }
 
@@ -369,13 +407,11 @@ impl CachedChart {
             return Ok(false);
         }
         let current = image.masked_title_crop(self.title)?;
-        let ink = self.title_pixels.iter().filter(|&&pixel| pixel == 0).count();
-        let changed = self.title_pixels.iter().zip(&current)
-            .filter(|(before, after)| before != after)
-            .count();
+        let (ink, changed, _) = compare_masks(&self.title_pixels, &current);
         let arm = ((self.title.bottom - self.title.top) / 3).clamp(3, 8);
         let (x, y) = self.close;
-        Ok(ink > 0 && changed <= ink / 4
+        Ok(ink > 0
+            && changed <= ink / 4
             && cross_score(x, y, arm, |x, y| luminance(image.pixel(x, y)) >= 130) >= 3 * arm)
     }
 }
@@ -385,7 +421,12 @@ async fn capture_header(program: &str, geometry: &str) -> Result<Vec<u8>> {
     let png = capture::capture_region(program, geometry).await?;
     let image = Screenshot::decode(&png)?;
     let (right, bottom) = image.dimensions();
-    image.masked_title_crop(Rect { left: 0, top: 0, right, bottom })
+    image.masked_title_crop(Rect {
+        left: 0,
+        top: 0,
+        right,
+        bottom,
+    })
 }
 
 /// Confirms the chart window and returns the center of its close glyph.
@@ -414,9 +455,13 @@ pub(crate) async fn chart_close(
     let center_y = u32::midpoint(title.top, title.bottom);
     let expected_x = right.saturating_sub(unit);
     let left = right.saturating_sub(2 * unit).max(title.right).max(arm);
-    let end = right.saturating_sub(unit / 3).min(width.saturating_sub(arm));
+    let end = right
+        .saturating_sub(unit / 3)
+        .min(width.saturating_sub(arm));
     let top = center_y.saturating_sub(unit / 3).max(arm);
-    let bottom = center_y.saturating_add(unit / 3).min(height.saturating_sub(arm));
+    let bottom = center_y
+        .saturating_add(unit / 3)
+        .min(height.saturating_sub(arm));
     let bright = |x, y| luminance(image.pixel(x, y)) >= 130;
 
     let mut best = None;
@@ -432,7 +477,8 @@ pub(crate) async fn chart_close(
             }
         }
     }
-    let close = best.map(|(_, _, x, y)| (x, y))
+    let close = best
+        .map(|(_, _, x, y)| (x, y))
         .ok_or_else(|| Error::Ocr("could not locate the market chart close button".to_string()))?;
     *cache = Some(CachedChart {
         title,
@@ -446,32 +492,43 @@ pub(crate) async fn chart_close(
 
 /// Locates the chart title from the OCR result for the masked screenshot.
 fn chart_title(lines: &[OcrLine]) -> Option<Rect> {
-    let mut matches = lines.iter().flat_map(|line| line.words.windows(3)).filter_map(|words| {
-        if [normalize(&words[0].text), normalize(&words[1].text), normalize(&words[2].text)]
-            != ["cours", "du", "marche"]
-        {
-            return None;
-        }
-        let top = words.iter().map(|word| word.top).min()?;
-        let bottom = words.iter().map(|word| word.top.saturating_add(word.height)).max()?;
-        (bottom - top >= 4).then_some(Rect {
-            left: words[0].left,
-            top,
-            right: words[2].left.saturating_add(words[2].width),
-            bottom,
-        })
-    });
+    let mut matches = lines
+        .iter()
+        .flat_map(|line| line.words.windows(3))
+        .filter_map(|words| {
+            if [
+                normalize(&words[0].text),
+                normalize(&words[1].text),
+                normalize(&words[2].text),
+            ] != ["cours", "du", "marche"]
+            {
+                return None;
+            }
+            let top = words.iter().map(|word| word.top).min()?;
+            let bottom = words
+                .iter()
+                .map(|word| word.top.saturating_add(word.height))
+                .max()?;
+            (bottom - top >= 4).then_some(Rect {
+                left: words[0].left,
+                top,
+                right: words[2].left.saturating_add(words[2].width),
+                bottom,
+            })
+        });
     let title = matches.next()?;
     matches.next().is_none().then_some(title)
 }
 
 /// Counts bright pixels along the two diagonals of a close glyph.
 fn cross_score(x: u32, y: u32, arm: u32, bright: impl Fn(u32, u32) -> bool) -> u32 {
-    (0..=2 * arm).map(|offset| {
-        let column = x - arm + offset;
-        u32::from(bright(column, y - arm + offset))
-            + u32::from(bright(column, y + arm - offset))
-    }).sum()
+    (0..=2 * arm)
+        .map(|offset| {
+            let column = x - arm + offset;
+            u32::from(bright(column, y - arm + offset))
+                + u32::from(bright(column, y + arm - offset))
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -484,7 +541,12 @@ mod tests {
         let row = |name: &str| ItemRow {
             name: name.to_string(),
             category: "Fruit".to_string(),
-            bounds: Rect { left: 0, top: 0, right: 1, bottom: 1 },
+            bounds: Rect {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 1,
+            },
             chart_button: None,
             chart_visited: false,
         };
@@ -536,42 +598,83 @@ mod tests {
 
     #[test]
     fn recognizes_a_fused_price_label() {
-        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let crop = Rect {
+            left: 100,
+            top: 200,
+            right: 350,
+            bottom: 400,
+        };
         let lines = [line("Prixmoyen:", 20, 40)];
         assert_eq!(
             price_label(&lines, crop),
-            Some(Rect { left: 110, top: 220, right: 140, bottom: 230 })
+            Some(Rect {
+                left: 110,
+                top: 220,
+                right: 140,
+                bottom: 230
+            })
         );
     }
 
     #[test]
     fn recognizes_a_price_label_with_an_attached_amount() {
-        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let crop = Rect {
+            left: 100,
+            top: 200,
+            right: 350,
+            bottom: 400,
+        };
         let fused = line("Prixmoyen:2164", 20, 40);
         let mut split = line("Prix", 20, 40);
         split.words.extend(line("moyen:2164", 80, 40).words);
 
-        assert_eq!(price_label(&[fused], crop).map(|price| price.right), Some(140));
-        assert_eq!(price_label(&[split], crop).map(|price| price.right), Some(170));
+        assert_eq!(
+            price_label(&[fused], crop).map(|price| price.right),
+            Some(140)
+        );
+        assert_eq!(
+            price_label(&[split], crop).map(|price| price.right),
+            Some(170)
+        );
     }
 
     #[test]
     fn price_anchor_extends_past_all_parts_of_the_amount() {
-        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
+        let crop = Rect {
+            left: 100,
+            top: 200,
+            right: 350,
+            bottom: 400,
+        };
         let mut price = line("Prixmoyen:", 20, 40);
         for (text, x) in [(":", 85), ("31", 100), ("107", 170), ("#", 240)] {
             price.words.extend(line(text, x, 40).words);
         }
         assert_eq!(
             price_label(&[price], crop),
-            Some(Rect { left: 110, top: 220, right: 215, bottom: 230 })
+            Some(Rect {
+                left: 110,
+                top: 220,
+                right: 215,
+                bottom: 230
+            })
         );
     }
 
     #[test]
     fn keeps_wrapped_item_names_and_excludes_other_columns() -> Result<()> {
-        let crop = Rect { left: 200, top: 100, right: 700, bottom: 600 };
-        let row = Rect { left: 200, top: 150, right: 700, bottom: 225 };
+        let crop = Rect {
+            left: 200,
+            top: 100,
+            right: 700,
+            bottom: 600,
+        };
+        let row = Rect {
+            left: 200,
+            top: 150,
+            right: 700,
+            bottom: 225,
+        };
         let lines = [
             line("I", 120, 120),
             line("Aile de Larve", 140, 120),

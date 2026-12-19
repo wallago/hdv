@@ -59,7 +59,9 @@ pub(crate) async fn recognize(
 ) -> Result<CategoryPage> {
     let checkboxes = find_checkboxes(image, region, title_height);
     if checkboxes.is_empty() {
-        return Err(Error::Ocr("no category checkbox outlines were found".to_string()));
+        return Err(Error::Ocr(
+            "no category checkbox outlines were found".to_string(),
+        ));
     }
 
     let pgm = image.grayscale_crop(region)?;
@@ -72,21 +74,26 @@ pub(crate) async fn recognize(
         })
         .collect::<Vec<_>>();
     if categories.is_empty() {
-        return Err(Error::Ocr("no labels matched the visible category checkboxes".to_string()));
+        return Err(Error::Ocr(
+            "no labels matched the visible category checkboxes".to_string(),
+        ));
     }
     let scroll = scrollbar.map(|bar| ScrollPosition {
         offset: bar.thumb.top.saturating_sub(bar.track.top),
         at_top: bar.at_top,
         at_bottom: bar.at_bottom,
     });
-    Ok(CategoryPage { categories, scroll, region })
+    Ok(CategoryPage {
+        categories,
+        scroll,
+        region,
+    })
 }
 
 /// Searches the left side of the crop for square checkbox outlines.
 fn find_checkboxes(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
     let min_size = (title_height / 2).max(5);
-    let max_size = (title_height + title_height / 3)
-        .min((region.right - region.left) / 4);
+    let max_size = (title_height + title_height / 3).min((region.right - region.left) / 4);
     let search_right = region.left + (region.right - region.left) / 4;
     let mut boxes = Vec::<Rect>::new();
     for y in region.top..region.bottom.saturating_sub(min_size) {
@@ -133,8 +140,14 @@ fn has_outline(image: &Screenshot, rect: Rect) -> bool {
         .filter(|&x| bright(x, rect.top))
         .count()
         >= required
-        && (rect.left + 1..right).filter(|&x| bright(x, bottom)).count() >= required
-        && (rect.top + 1..bottom).filter(|&y| bright(rect.left, y)).count() >= required
+        && (rect.left + 1..right)
+            .filter(|&x| bright(x, bottom))
+            .count()
+            >= required
+        && (rect.top + 1..bottom)
+            .filter(|&y| bright(rect.left, y))
+            .count()
+            >= required
         && (rect.top + 1..bottom).filter(|&y| bright(right, y)).count() >= required
 }
 
@@ -174,9 +187,7 @@ fn label_for_checkbox(
     let mut label = words
         .iter()
         .filter(|word| {
-            word.width > 0
-                && word.height > 0
-                && word.text.chars().any(char::is_alphanumeric)
+            word.width > 0 && word.height > 0 && word.text.chars().any(char::is_alphanumeric)
         })
         .map(|word| {
             let bounds = Rect {
@@ -184,7 +195,8 @@ fn label_for_checkbox(
                 top: word.top,
                 right: word.left.saturating_add(word.width),
                 bottom: word.top.saturating_add(word.height),
-            }.from_ocr_crop(crop);
+            }
+            .to_screen_rect(crop);
             (word, bounds)
         })
         .filter(|(_, bounds)| {
@@ -229,8 +241,18 @@ mod tests {
 
     #[test]
     fn rejects_the_category_header_even_with_a_checkbox_candidate() {
-        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
-        let checkbox = Rect { left: 110, top: 220, right: 126, bottom: 236 };
+        let crop = Rect {
+            left: 100,
+            top: 200,
+            right: 350,
+            bottom: 400,
+        };
+        let checkbox = Rect {
+            left: 110,
+            top: 220,
+            right: 126,
+            bottom: 236,
+        };
         let words = [
             word("CATÉGORIES", 70, 43, 82),
             word("DE", 158, 43, 18),
@@ -262,8 +284,18 @@ mod tests {
 
     #[test]
     fn joins_words_next_to_the_checkbox_and_maps_crop_coordinates() -> Result<()> {
-        let crop = Rect { left: 100, top: 200, right: 350, bottom: 400 };
-        let checkbox = Rect { left: 110, top: 220, right: 126, bottom: 236 };
+        let crop = Rect {
+            left: 100,
+            top: 200,
+            right: 350,
+            bottom: 400,
+        };
+        let checkbox = Rect {
+            left: 110,
+            top: 220,
+            right: 126,
+            bottom: 236,
+        };
         let words = [
             word("[", 20, 42, 30),
             word("carte", 216, 43, 56),
@@ -275,7 +307,15 @@ mod tests {
         let category = label_for_checkbox(&words, crop, checkbox, Some(false))
             .ok_or_else(|| Error::Ocr("expected a category label".to_string()))?;
         assert_eq!(category.name, "Fragment de carte");
-        assert_eq!(category.bounds, Rect { left: 135, top: 221, right: 236, bottom: 232 });
+        assert_eq!(
+            category.bounds,
+            Rect {
+                left: 135,
+                top: 221,
+                right: 236,
+                bottom: 232
+            }
+        );
         assert_eq!(category.checkbox, checkbox);
         assert_eq!(category.checked, Some(false));
         Ok(())

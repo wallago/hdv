@@ -2,8 +2,10 @@
 
 [default.extend-words]
 # Whitelist false positives: format is word = "word"
-# Example:
-# kubernetes = "kubernetes"
+# French HDV labels and profession names used in OCR and the mobile app.
+Cours = "Cours"
+cours = "cours"
+Sculpteur = "Sculpteur"
 
 [files]
 # Exclude files or directories from checking

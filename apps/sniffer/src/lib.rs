@@ -17,6 +17,8 @@ pub mod prelude;
 /// Sending prices to Supabase.
 pub(crate) mod upload;
 
+mod session;
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -44,16 +46,22 @@ pub async fn run(args: &Args) -> Result<()> {
     if let Some(port) = args.port {
         capture_config.port = port;
     }
-    let (uploader, records) = match upload::start(&config.supabase)? {
-        Some((uploader, records)) => (Some(uploader), Some(records)),
-        None => (None, None),
-    };
-    let options = Options {
+    let mut options = Options {
+        ready: None,
         config: capture_config,
         read: args.read.clone(),
         find: args.find.clone(),
         averages_csv: args.averages.clone(),
-        records,
+        records: None,
+    };
+    if args.scan_output.is_some() || args.verify.is_some() || !args.manual.is_empty() {
+        return session::run(args, options, &config.supabase).await;
+    }
+    let uploader = if let Some((task, records)) = upload::start(&config.supabase)? {
+        options.records = Some(records);
+        Some(task)
+    } else {
+        None
     };
     let stop = Arc::new(AtomicBool::new(false));
     let capture = capture::run(options, Arc::clone(&stop));

@@ -13,6 +13,13 @@ inside the sidebar.
 
 ## Usage
 
+Open the game and its HDV list. Run `hdv-session` and press Enter in Zellij.
+For the scanner alone run `hdv-scan --output auto --scan-item --top`.
+Niri focuses the game before capture and the scanner checks focus before input.
+If focus changes, return to the launcher and restart the scan. For multiple
+clients, find the game ID with `hdv-scan --list-windows` and use, for example,
+`hdv-session --window-id 42`. An explicit ID overrides app detection.
+
 List the connected outputs:
 
     just scanner::scan --list-outputs

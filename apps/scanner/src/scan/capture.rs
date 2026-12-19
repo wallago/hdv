@@ -7,16 +7,16 @@ use tokio::process::Command;
 use crate::{prelude::*, scan::hdv::Rect};
 
 /// Metadata for a window exposed by Niri.
-#[derive(Clone, Debug, Serialize)]
-struct WindowInfo {
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct WindowInfo {
     /// Stable identifier of the window while it remains open.
-    id: u64,
+    pub(super) id: u64,
     /// Window title, when provided by the application.
-    title: Option<String>,
+    pub(super) title: Option<String>,
     /// Application ID, when provided by the Wayland client.
-    app_id: Option<String>,
+    pub(super) app_id: Option<String>,
     /// Workspace containing the window.
-    workspace_id: Option<u64>,
+    pub(super) workspace_id: Option<u64>,
     /// Niri's layout information for the window.
     layout: Value,
 }
@@ -55,15 +55,25 @@ async fn capture_png(program: &str, selector: &str, area: &str) -> Result<Vec<u8
         .await?;
     ensure_success(program, result.status, &result.stderr)?;
     if result.stdout.is_empty() {
-        return Err(Error::Input(format!("capture of '{area}' returned an empty image")));
+        return Err(Error::Input(format!(
+            "capture of '{area}' returned an empty image"
+        )));
     }
-    tracing::debug!(selector, area, elapsed_ms = started.elapsed().as_millis(), "Captured screenshot");
+    tracing::debug!(
+        selector,
+        area,
+        elapsed_ms = started.elapsed().as_millis(),
+        "Captured screenshot"
+    );
     Ok(result.stdout)
 }
 
 /// Finds the logical geometry of the selected output.
 pub(crate) async fn output_geometry(niri: &str, name: &str) -> Result<OutputInfo> {
-    outputs(niri).await?.into_iter().find(|output| output.name == name)
+    outputs(niri)
+        .await?
+        .into_iter()
+        .find(|output| output.name == name)
         .ok_or_else(|| Error::Input(format!("Niri did not report geometry for '{name}'")))
 }
 
@@ -71,9 +81,14 @@ impl OutputInfo {
     /// Converts a screenshot rectangle to an enclosing logical capture region.
     pub(crate) fn region_geometry(&self, rect: Rect, pixels: (u32, u32)) -> Option<String> {
         let (width, height) = pixels;
-        if width == 0 || height == 0 || self.width == 0 || self.height == 0
-            || rect.left >= rect.right || rect.top >= rect.bottom
-            || rect.right > width || rect.bottom > height
+        if width == 0
+            || height == 0
+            || self.width == 0
+            || self.height == 0
+            || rect.left >= rect.right
+            || rect.top >= rect.bottom
+            || rect.right > width
+            || rect.bottom > height
         {
             return None;
         }
@@ -117,11 +132,11 @@ pub(crate) async fn list_windows(niri: &str) -> Result<()> {
 }
 
 /// Queries and parses the Niri windows response.
-async fn windows(niri: &str) -> Result<Vec<WindowInfo>> {
+pub(super) async fn windows(niri: &str) -> Result<Vec<WindowInfo>> {
     let value = response_payload(niri_json(niri, "windows").await?, "Windows");
-    let values = value.as_array().ok_or_else(|| {
-        Error::Input("Niri returned an unexpected windows response".to_string())
-    })?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| Error::Input("Niri returned an unexpected windows response".to_string()))?;
 
     values
         .iter()
@@ -187,7 +202,7 @@ async fn outputs(niri: &str) -> Result<Vec<OutputInfo>> {
 }
 
 /// Runs a Niri IPC query and parses its JSON response.
-async fn niri_json(niri: &str, request: &str) -> Result<Value> {
+pub(super) async fn niri_json(niri: &str, request: &str) -> Result<Value> {
     let result = Command::new(niri)
         .arg("msg")
         .arg("--json")
@@ -200,13 +215,13 @@ async fn niri_json(niri: &str, request: &str) -> Result<Value> {
 }
 
 /// Unwraps the optional IPC envelope and named response variant.
-fn response_payload(value: Value, key: &str) -> Value {
+pub(super) fn response_payload(value: Value, key: &str) -> Value {
     let value = value.get("Ok").cloned().unwrap_or(value);
     value.get(key).cloned().unwrap_or(value)
 }
 
 /// Converts a failed external command into a scanner error.
-fn ensure_success(
+pub(super) fn ensure_success(
     program: &str,
     status: std::process::ExitStatus,
     stderr: &[u8],
@@ -216,9 +231,10 @@ fn ensure_success(
     }
     Err(Error::Command {
         program: program.to_string(),
-        status: status
-            .code()
-            .map_or_else(|| "terminated by signal".to_string(), |code| code.to_string()),
+        status: status.code().map_or_else(
+            || "terminated by signal".to_string(),
+            |code| code.to_string(),
+        ),
         stderr: String::from_utf8_lossy(stderr).trim().to_string(),
     })
 }
@@ -238,7 +254,12 @@ mod tests {
             width: 2048,
             height: 1152,
         };
-        let rect = Rect { left: 1221, top: 335, right: 1375, bottom: 356 };
+        let rect = Rect {
+            left: 1221,
+            top: 335,
+            right: 1375,
+            bottom: 356,
+        };
         assert_eq!(
             output.region_geometry(rect, (2560, 1440)).as_deref(),
             Some("-944,-884 124x17")
@@ -254,5 +275,4 @@ mod tests {
             serde_json::json!([{"id": 7}])
         );
     }
-
 }

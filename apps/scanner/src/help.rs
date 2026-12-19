@@ -1,6 +1,6 @@
 //! Helper functions.
 
-/// Expands to "<name> <version>" for the crate that invokes it.
+/// Expands to `<name> <version>` for the crate that invokes it.
 #[macro_export]
 macro_rules! version {
     () => {

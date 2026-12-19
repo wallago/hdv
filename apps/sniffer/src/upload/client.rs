@@ -66,6 +66,49 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Read public prices without attaching any database credentials.
+    pub(crate) fn history(&self, item: u64) -> Result<serde_json::Value, String> {
+        let response = self
+            .agent
+            .get(format!(
+                "https://www.astrub.net/api/history.php?server_id=3&item_id={item}"
+            ))
+            .call()
+            .map_err(|e| e.to_string())?;
+        Self::json(response)
+    }
+
+    /// Calls a fixed function on the configured Supabase project.
+    pub(crate) fn rpc(
+        &self,
+        name: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let base = self.endpoint.trim_end_matches("/ingest");
+        let response = self
+            .agent
+            .post(format!("{base}/{name}"))
+            .header("apikey", &self.key)
+            .content_type("application/json")
+            .send(body.to_string())
+            .map_err(|e| e.to_string())?;
+        Self::json(response)
+    }
+
+    /// Reject error pages, even if they contain JSON.
+    fn json(mut response: ureq::http::Response<ureq::Body>) -> Result<serde_json::Value, String> {
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status()));
+        }
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+}
+
 impl Sink for Client {
     fn send(&self, batch: &Batch) -> Result<(), String> {
         let body = serde_json::json!({ "batch": batch }).to_string();

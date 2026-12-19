@@ -1,30 +1,21 @@
-import { kamas, type Strategy } from "../moves";
+import { kamas } from "../moves";
+import { availableBudget, emptyProfile, type Profile, readProfile } from "../profile";
+import { PlayerProfile } from "./PlayerProfile";
 
 /** Budgets one tap away. */
 const BUDGETS = [10_000, 50_000, 100_000, 500_000, 1_000_000];
 
-/** Strategies, with their labels. */
-const STRATEGIES: [Strategy, string][] = [
-  ["fast", "Fast turnover"],
-  ["balanced", "Balanced"],
-  ["max", "Max profit"],
-];
-
-/** Longest selling times one tap away, in hours. */
-const HOURS = [6, 24, 72, 168];
-
-/** What the moves are worked out for. */
 export interface Choice {
+  profile: Profile;
   /** Kamas to invest. */
   budget: number;
-  /** How moves are ranked. */
-  strategy: Strategy;
-  /** Longest time to wait for it all to sell, in hours. */
-  maxHours: number;
 }
 
 /** The choice shown before one is made. */
-export const DEFAULT_CHOICE: Choice = { budget: 100_000, strategy: "fast", maxHours: 24 };
+export const DEFAULT_CHOICE: Choice = {
+  profile: emptyProfile,
+  budget: 500_000,
+};
 
 /** Where the last choice is kept between visits. */
 const STORAGE_KEY = "hdv.choice";
@@ -34,13 +25,13 @@ export function savedChoice(): Choice {
   try {
     const saved: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "null");
     if (typeof saved === "object" && saved !== null) {
-      const { budget, strategy, maxHours } = saved as Partial<Choice>;
+      const { budget } = saved as Partial<Choice>;
       return {
-        budget: typeof budget === "number" && budget > 0 ? budget : DEFAULT_CHOICE.budget,
-        strategy: STRATEGIES.some(([key]) => key === strategy)
-          ? (strategy as Strategy)
-          : DEFAULT_CHOICE.strategy,
-        maxHours: typeof maxHours === "number" && maxHours > 0 ? maxHours : DEFAULT_CHOICE.maxHours,
+        profile: readProfile((saved as Partial<Choice>).profile),
+        budget:
+          typeof budget === "number" && Number.isSafeInteger(budget) && budget >= 0
+            ? budget
+            : DEFAULT_CHOICE.budget,
       };
     }
   } catch {
@@ -59,16 +50,6 @@ function short(value: number): string {
   return value >= 1_000_000 ? `${value / 1_000_000}M` : `${value / 1000}k`;
 }
 
-/** `24` as `1 day`, `6` as `6 h`. */
-function hoursLabel(hours: number): string {
-  if (hours < 24) {
-    return `${hours} h`;
-  }
-  const days = hours / 24;
-  return days === 1 ? "1 day" : `${days} days`;
-}
-
-/** Budget, strategy and longest selling time, shared by both pages. */
 export function Settings({
   choice,
   onChange,
@@ -79,15 +60,27 @@ export function Settings({
   const set = (change: Partial<Choice>) => onChange({ ...choice, ...change });
   return (
     <section className="settings" aria-label="Settings">
+      <PlayerProfile profile={choice.profile} onSave={(profile) => set({ profile })} />
+      {choice.profile.wallet !== null && (
+        <p className="available">Available to invest · {kamas(availableBudget(choice))} K</p>
+      )}
       <label>
         Kamas to invest
         <input
           type="number"
           inputMode="numeric"
           min={0}
-          step={1000}
+          step={1}
+          max={Number.MAX_SAFE_INTEGER}
           value={choice.budget}
-          onChange={(event) => set({ budget: Math.max(0, Number(event.target.value) || 0) })}
+          onChange={(event) =>
+            set({
+              budget: Math.min(
+                Number.MAX_SAFE_INTEGER,
+                Math.max(0, Math.trunc(Number(event.target.value) || 0)),
+              ),
+            })
+          }
         />
       </label>
       <fieldset className="chips">
@@ -105,40 +98,6 @@ export function Settings({
           </button>
         ))}
       </fieldset>
-      <details>
-        <summary>
-          {STRATEGIES.find(([key]) => key === choice.strategy)?.[1]}, sold within{" "}
-          {hoursLabel(choice.maxHours)}
-        </summary>
-        <fieldset className="chips">
-          <legend>Strategy</legend>
-          {STRATEGIES.map(([key, label]) => (
-            <button
-              type="button"
-              key={key}
-              className={key === choice.strategy ? "chip on" : "chip"}
-              aria-pressed={key === choice.strategy}
-              onClick={() => set({ strategy: key })}
-            >
-              {label}
-            </button>
-          ))}
-        </fieldset>
-        <fieldset className="chips">
-          <legend>Sold within</legend>
-          {HOURS.map((hours) => (
-            <button
-              type="button"
-              key={hours}
-              className={hours === choice.maxHours ? "chip on" : "chip"}
-              aria-pressed={hours === choice.maxHours}
-              onClick={() => set({ maxHours: hours })}
-            >
-              {hoursLabel(hours)}
-            </button>
-          ))}
-        </fieldset>
-      </details>
     </section>
   );
 }

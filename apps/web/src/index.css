@@ -164,13 +164,6 @@ ul {
   color: var(--muted);
 }
 
-/* Margin filter and refresh, as skimmer's day strip */
-.toolbar {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
 .chips {
   flex: 1;
   min-width: 0;
@@ -205,119 +198,10 @@ ul {
   color: var(--accent);
 }
 
-button.icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  margin-bottom: 10px;
-  background: none;
-  border: 0;
-  font-size: 20px;
-}
-
-.spin {
-  animation: spin 1s linear infinite;
-}
-
 @keyframes spin {
   to {
     transform: rotate(360deg);
   }
-}
-
-/* Summary tiles, as todo's dashboard */
-.summary {
-  margin: 4px 0 8px;
-  padding: 12px;
-  background: var(--panel);
-  border: 1px solid var(--accent-bis);
-  border-radius: 12px;
-}
-
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-}
-
-.tile span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-}
-
-.tile strong {
-  display: block;
-  white-space: nowrap;
-  font-size: clamp(15px, 4.4vw, 24px);
-  font-variant-numeric: tabular-nums;
-}
-
-.good {
-  color: var(--accent);
-}
-
-/* Deal rows, as todo's list */
-li.deal {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--panel);
-}
-
-.line {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-
-.name {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.profit {
-  flex: none;
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
-}
-
-.meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-top: 2px;
-  font-size: 13px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.margin {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.margin.big {
-  color: var(--accent);
-}
-
-.steady {
-  color: var(--accent);
-}
-
-.moves {
-  color: var(--warn);
-}
-
-.new {
-  color: var(--info);
 }
 
 /* Sign-in form, as todo's dialog */
@@ -381,64 +265,7 @@ input {
   opacity: 0.6;
 }
 
-.bad {
-  color: var(--error);
-}
-
-.up {
-  color: var(--accent);
-}
-
-.down {
-  color: var(--error);
-}
-
-/* Trend label and the average's line over 30 days */
-.trend {
-  white-space: nowrap;
-}
-
-.line .trend {
-  flex: none;
-  font-size: 13px;
-}
-
-.spark {
-  flex: none;
-  align-self: center;
-}
-
-/* "Skip falling", beside the margin chips */
-.chip.toggle {
-  margin-bottom: 10px;
-  color: var(--muted);
-}
-
-.chip.toggle.on {
-  color: var(--error);
-  border-color: var(--error);
-}
-
-.tiles.three {
-  grid-template-columns: repeat(3, 1fr);
-}
-
-.plan {
-  margin: 10px 0 0;
-  font-size: 14px;
-}
-
-/* The buy list, numbered */
-ol {
-  margin: 0;
-  padding: 0 0 0 22px;
-}
-
-ol li.deal::marker {
-  color: var(--muted);
-}
-
-/* Budget, strategy and selling time, above both pages */
+/* Investment cap and player settings */
 .settings {
   flex: none;
   width: 100%;
@@ -464,96 +291,6 @@ ol li.deal::marker {
   font-size: 13px;
   color: var(--muted);
   cursor: pointer;
-}
-
-/* A move slower than the time asked, shown on demand */
-li.deal.slow {
-  opacity: 0.6;
-}
-
-/* A move as a plan: buy, sell, wait, then the result */
-li.move {
-  margin: 10px 0;
-  padding: 12px;
-  background: var(--panel);
-  border: 1px solid var(--accent-bis);
-  border-radius: 12px;
-  list-style: none;
-}
-
-li.move.slow {
-  opacity: 0.6;
-}
-
-.steps {
-  margin: 10px 0 0;
-  padding: 0;
-}
-
-.steps > div {
-  display: flex;
-  gap: 10px;
-  padding: 6px 0;
-}
-
-.steps dd {
-  margin: 0;
-}
-
-.step {
-  flex: none;
-  width: 44px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--accent);
-  padding-top: 3px;
-}
-
-.result {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 8px 0 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--accent-bis);
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.result .profit {
-  font-size: 20px;
-}
-
-.result small {
-  font-size: 13px;
-  color: var(--muted);
-}
-
-ol:has(> li.move) {
-  padding-left: 0;
-}
-
-li.move .name {
-  font-size: 17px;
-  font-weight: 700;
-}
-
-.num {
-  white-space: nowrap;
-}
-
-.note {
-  margin-top: 2px;
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.note.up,
-.note.steady {
-  color: var(--accent);
 }
 
 /* Pull to refresh, as monitor's: a spinner drops from under the header, follows the finger, turns while it refreshes. */
@@ -619,4 +356,127 @@ li.move .name {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+.settings {
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+.settings input {
+  min-width: 0;
+  font-size: 16px;
+}
+.profile > button {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+}
+.profile > button span {
+  color: var(--text);
+  font-size: 14px;
+}
+.profile form {
+  padding: 12px;
+  background: var(--panel);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+.profile label {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.profile input {
+  max-width: 48%;
+}
+.profile p,
+.available {
+  font-size: 14px;
+  margin: 4px 0 10px;
+}
+.profile .buttons button {
+  flex: 1;
+  background: var(--accent-bis);
+  border: none;
+  border-radius: 8px;
+  min-height: 44px;
+}
+.profile .buttons button[type="submit"] {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+@media (max-width: 480px) {
+  .tabs {
+    padding: 4px;
+    gap: 0;
+  }
+  .tab {
+    font-size: 13px;
+    padding: 10px 1px;
+  }
+}
+
+.include {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 auto;
+  padding: 6px 12px;
+  font-size: 14px;
+  color: var(--text);
+}
+.include input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.offers article {
+  background: var(--panel);
+  margin: 12px 0;
+  padding: 16px;
+  border: 1px solid var(--accent-bis);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.offers h3 {
+  margin: 4px 0 12px;
+}
+.offers small,
+.hint {
+  display: block;
+  font-size: 13px;
+  color: #b3c4b8;
+}
+.offers em {
+  font-style: normal;
+  color: var(--warn);
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  font-size: 12px;
+}
+.metrics strong {
+  display: block;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.net,
+.offers details summary {
+  color: var(--accent);
+}
+.offers details summary {
+  padding: 10px 0;
+  cursor: pointer;
+}
+.purchase {
+  padding: 10px 0;
+  border-top: 1px solid #35443b;
 }

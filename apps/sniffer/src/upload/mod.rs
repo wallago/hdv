@@ -165,7 +165,7 @@ impl Batch {
     }
 
     /// Adds one record.
-    fn push(&mut self, record: Record) {
+    pub(crate) fn push(&mut self, record: Record) {
         match record {
             Record::Lot(lot) => self.lots.push(lot),
             Record::Averages(averages) => self.averages.push(averages),

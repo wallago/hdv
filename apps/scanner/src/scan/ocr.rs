@@ -10,11 +10,7 @@ use crate::{
 };
 
 /// Runs Tesseract in TSV mode on encoded image bytes.
-pub(crate) async fn recognize(
-    program: &str,
-    language: &str,
-    image: &[u8],
-) -> Result<OcrResult> {
+pub(crate) async fn recognize(program: &str, language: &str, image: &[u8]) -> Result<OcrResult> {
     recognize_with_layout(program, language, image, "6").await
 }
 
@@ -57,10 +53,10 @@ fn parse_output(program: &str, output: &std::process::Output) -> Result<OcrResul
     if !output.status.success() {
         return Err(Error::Command {
             program: program.to_string(),
-            status: output
-                .status
-                .code()
-                .map_or_else(|| "terminated by signal".to_string(), |code| code.to_string()),
+            status: output.status.code().map_or_else(
+                || "terminated by signal".to_string(),
+                |code| code.to_string(),
+            ),
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }
@@ -85,9 +81,9 @@ fn parse_tsv(tsv: &str) -> Result<OcrResult> {
         let block = parse_number(columns[2], index)?;
         let paragraph = parse_number(columns[3], index)?;
         let line = parse_number(columns[4], index)?;
-        let confidence = columns[10]
-            .parse::<f32>()
-            .map_err(|error| Error::Ocr(format!("invalid confidence on row {}: {error}", index + 1)))?;
+        let confidence = columns[10].parse::<f32>().map_err(|error| {
+            Error::Ocr(format!("invalid confidence on row {}: {error}", index + 1))
+        })?;
 
         words.push(OcrWord {
             page,
