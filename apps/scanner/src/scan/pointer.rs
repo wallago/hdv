@@ -63,19 +63,26 @@ enum Action {
     Scroll(i32),
 }
 
-/// Position the pointer once and let wlrctl send a single right-click.
+/// Move on the Niri output, then click inside the selected X server if present.
 pub(crate) fn open_item(game: &Game, target: Target) -> Result<()> {
     move_pointer(game, target, Action::Move)?;
-    item_sequence(|button| click_at_pointer(game, button), thread::sleep)
+    thread::sleep(Duration::from_millis(100));
+    game.check()?;
+    tracing::debug!(point = ?target.point, display = ?game.x_display, "Sending one item left-click");
+    run_click(item_command(game.x_display))
 }
 
-/// Allow the item highlight to settle. Stop immediately if a click fails.
-fn item_sequence(
-    mut click: impl FnMut(&str) -> Result<()>,
-    mut wait: impl FnMut(Duration),
-) -> Result<()> {
-    wait(Duration::from_millis(60));
-    click("right")
+/// Keep both button transitions on the same X connection and use its current cursor.
+fn item_command(display: Option<u32>) -> Command {
+    let Some(number) = display else {
+        return wayland_click();
+    };
+    let mut command = Command::new("xdotool");
+    command
+        .env("DISPLAY", format!(":{number}"))
+        .env("LC_NUMERIC", "C")
+        .args(["mousedown", "1", "sleep", "0.1", "mouseup", "1"]);
+    command
 }
 
 /// Wayland timestamps use a wrapping millisecond counter with an arbitrary origin.
@@ -98,32 +105,37 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
     if settle_ms != 0 {
         thread::sleep(Duration::from_millis(settle_ms));
     }
-    click_at_pointer(game, "left")
+    game.check()?;
+    run_click(wayland_click())
 }
 
-/// Recheck focus before a single control click.
-fn click_at_pointer(game: &Game, button: &str) -> Result<()> {
-    game.check()?;
-    tracing::debug!("Running wlrctl pointer click {button}");
-    let result = Command::new("wlrctl")
-        .args(["pointer", "click", button])
-        .output()
-        .map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                Error::Input("clicking requires wlrctl on PATH".to_string())
-            } else {
-                Error::Io(error)
-            }
-        })?;
+/// Controls and native Wayland items use the compositor's left button.
+fn wayland_click() -> Command {
+    let mut command = Command::new("wlrctl");
+    command.args(["pointer", "click", "left"]);
+    command
+}
+
+/// Report input failures without attempting a second click.
+fn run_click(mut command: Command) -> Result<()> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    tracing::debug!(?command, "Sending left-click");
+    let result = command.output().map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            Error::Input(format!("clicking requires {program} on PATH"))
+        } else {
+            Error::Io(error)
+        }
+    })?;
     let stderr = String::from_utf8_lossy(&result.stderr);
     tracing::debug!(
         status = %result.status,
         stderr = %stderr.trim(),
-        "wlrctl finished"
+        %program, "Click command finished"
     );
     if !result.status.success() {
         return Err(Error::Command {
-            program: "wlrctl".to_string(),
+            program,
             status: result.status.to_string(),
             stderr: stderr.trim().to_string(),
         });
@@ -262,30 +274,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn item_only_right_clicks_once() -> Result<()> {
-        let mut events = Vec::new();
-        item_sequence(
-            |button| {
-                events.push(button.to_owned());
-                Ok(())
-            },
-            |_| {},
-        )?;
-        assert_eq!(events, ["right"]);
-        Ok(())
+    fn nested_item_uses_selected_display_and_one_held_left_click() {
+        let command = item_command(Some(7));
+        assert_eq!(command.get_program(), "xdotool");
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "DISPLAY" && value == Some(":7".as_ref()))
+        );
+        assert!(
+            command
+                .get_args()
+                .eq(["mousedown", "1", "sleep", "0.1", "mouseup", "1"])
+        );
     }
 
     #[test]
-    fn failed_right_click_is_not_retried() {
-        let mut events = Vec::new();
-        let result = item_sequence(
-            |button| {
-                events.push(button.to_owned());
-                Err(Error::Input("focus lost".into()))
-            },
-            |_| {},
-        );
-        assert!(result.is_err());
-        assert_eq!(events, ["right"]);
+    fn native_item_uses_one_wayland_left_click() {
+        let command = item_command(None);
+        assert_eq!(command.get_program(), "wlrctl");
+        assert!(command.get_args().eq(["pointer", "click", "left"]));
     }
 }

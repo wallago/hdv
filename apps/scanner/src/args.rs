@@ -38,7 +38,7 @@ pub struct Args {
     /// Scan item results and visit available price charts.
     #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
     pub scan_items: bool,
-    /// Legacy option. Item rows always receive one right-click.
+    /// Legacy option. Item rows always receive one left-click.
     #[arg(long, requires = "scan_items", hide = true)]
     pub single_click: bool,
     /// Check resource categories in the live HDV sidebar.

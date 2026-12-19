@@ -67,6 +67,7 @@
             grim
             tesseract
             wlrctl
+            xdotool
             zellij
           ];
 

@@ -18,6 +18,8 @@ pub(crate) struct Game {
     workspace: u64,
     /// Connector to capture and interact with.
     pub(crate) output: String,
+    /// Local display number for the selected rootful Xwayland instance.
+    pub(crate) x_display: Option<u32>,
 }
 
 /// Avoid matching unrelated titles such as a browser tab about Dofus.
@@ -37,13 +39,16 @@ fn matches_game(app: &str, title: &str) -> bool {
 }
 
 /// Rootful Xwayland exposes the whole X desktop as a single Niri window.
-fn nested_server(window: &WindowInfo) -> bool {
-    window.app_id.as_deref() == Some("org.freedesktop.Xwayland")
-        && window
-            .title
-            .as_deref()
-            .and_then(|s| s.strip_prefix("Xwayland on :"))
-            .is_some_and(|number| number.parse::<u32>().is_ok())
+fn nested_display(window: &WindowInfo) -> Option<u32> {
+    if window.app_id.as_deref() != Some("org.freedesktop.Xwayland") {
+        return None;
+    }
+    window
+        .title
+        .as_deref()?
+        .strip_prefix("Xwayland on :")?
+        .parse()
+        .ok()
 }
 
 /// Recognize the Nix wrapper both as an executable and as a Bash script.
@@ -90,11 +95,12 @@ fn select(
         if output != "auto" && connector != output {
             return None;
         }
+        let x_display = nested_display(window);
         if let Some(wanted) = id {
             if window.id != wanted {
                 return None;
             }
-        } else if nested_server(window) {
+        } else if x_display.is_some() {
             if window.pid.and_then(launched_by_dofus) != Some(true) {
                 nested_id = Some(window.id);
                 return None;
@@ -109,6 +115,7 @@ fn select(
             niri: niri.to_owned(),
             id: window.id,
             workspace,
+            x_display,
             output: connector.to_owned(),
         })
     });
@@ -300,12 +307,14 @@ mod tests {
         x.workspace_id = Some(3);
         x.app_id = Some("org.freedesktop.Xwayland".into());
         x.title = Some("Xwayland on :1".into());
-        assert!(nested_server(&x));
+        assert_eq!(nested_display(&x), Some(1));
         let windows = [x];
         let spaces = json!([{"id":3,"output":"eDP-1"}]);
         let error = select("niri", "auto", None, &windows, &spaces).unwrap_err();
         assert!(error.to_string().contains("--window-id 5"));
-        assert_eq!(select("niri", "auto", Some(5), &windows, &spaces)?.id, 5);
+        let selected = select("niri", "auto", Some(5), &windows, &spaces)?;
+        assert_eq!(selected.id, 5);
+        assert_eq!(selected.x_display, Some(1));
         Ok(())
     }
 
