@@ -11,6 +11,8 @@ use crate::{prelude::*, scan::hdv::Rect};
 pub(super) struct WindowInfo {
     /// Stable identifier of the window while it remains open.
     pub(super) id: u64,
+    /// Client process reported by Niri, used to identify nested X servers.
+    pub(super) pid: Option<u32>,
     /// Window title, when provided by the application.
     pub(super) title: Option<String>,
     /// Application ID, when provided by the Wayland client.
@@ -142,6 +144,10 @@ pub(super) async fn windows(niri: &str) -> Result<Vec<WindowInfo>> {
         .iter()
         .map(|value| {
             Ok(WindowInfo {
+                pid: value
+                    .get("pid")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| u32::try_from(id).ok()),
                 id: value
                     .get("id")
                     .and_then(Value::as_u64)

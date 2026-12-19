@@ -36,6 +36,41 @@ fn matches_game(app: &str, title: &str) -> bool {
     generic && (title == "dofus" || title.ends_with(" - dofus") || title.contains(" - dofus 3."))
 }
 
+/// Rootful Xwayland exposes the whole X desktop as a single Niri window.
+fn nested_server(window: &WindowInfo) -> bool {
+    window.app_id.as_deref() == Some("org.freedesktop.Xwayland")
+        && window
+            .title
+            .as_deref()
+            .and_then(|s| s.strip_prefix("Xwayland on :"))
+            .is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
+/// Recognize the Nix wrapper both as an executable and as a Bash script.
+fn launcher_command(cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|&byte| byte == 0);
+    let basename = |arg: &[u8]| arg.rsplit(|&b| b == b'/').next() == Some(b"dofus-niri".as_slice());
+    let Some(program) = args.next() else {
+        return false;
+    };
+    basename(program)
+        || (matches!(program.rsplit(|&b| b == b'/').next(), Some(b"bash" | b"sh"))
+            && args.next().is_some_and(basename))
+}
+
+/// Only accept Xwayland launched by dofus-niri. Never guess from a display number.
+fn launched_by_dofus(pid: u32) -> Option<bool> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let parent = status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let command = std::fs::read(format!("/proc/{parent}/cmdline")).ok()?;
+    Some(launcher_command(&command))
+}
+
 /// Resolve the workspace to its connector before focusing, including hidden workspaces.
 fn select(
     niri: &str,
@@ -44,18 +79,8 @@ fn select(
     windows: &[WindowInfo],
     workspaces: &Value,
 ) -> Result<Game> {
+    let mut nested_id = None;
     let mut candidates = windows.iter().filter_map(|window| {
-        if !id.map_or_else(
-            || {
-                matches_game(
-                    window.app_id.as_deref().unwrap_or_default(),
-                    window.title.as_deref().unwrap_or_default(),
-                )
-            },
-            |wanted| window.id == wanted,
-        ) {
-            return None;
-        }
         let workspace = window.workspace_id?;
         let connector = workspaces
             .as_array()?
@@ -65,6 +90,21 @@ fn select(
         if output != "auto" && connector != output {
             return None;
         }
+        if let Some(wanted) = id {
+            if window.id != wanted {
+                return None;
+            }
+        } else if nested_server(window) {
+            if window.pid.and_then(launched_by_dofus) != Some(true) {
+                nested_id = Some(window.id);
+                return None;
+            }
+        } else if !matches_game(
+            window.app_id.as_deref().unwrap_or_default(),
+            window.title.as_deref().unwrap_or_default(),
+        ) {
+            return None;
+        }
         Some(Game {
             niri: niri.to_owned(),
             id: window.id,
@@ -72,9 +112,16 @@ fn select(
             output: connector.to_owned(),
         })
     });
-    let selected = candidates.next().ok_or_else(|| Error::Input(format!(
-        "No matching Dofus window on {output}. Check hdv-scan --list-windows and pass --window-id ID."
-    )))?;
+    let Some(selected) = candidates.next() else {
+        if let Some(window) = nested_id {
+            return Err(Error::Input(format!(
+                "Cannot confirm the Xwayland launcher. If Dofus is visible in window {window}, run hdv-session --window-id {window}."
+            )));
+        }
+        return Err(Error::Input(format!(
+            "No matching Dofus window on {output}. Check hdv-scan --list-windows and pass --window-id ID."
+        )));
+    };
     if candidates.next().is_some() {
         return Err(Error::Input(
             "Several Dofus windows match. Use hdv-scan --list-windows and pass --window-id ID."
@@ -153,6 +200,32 @@ mod tests {
         assert!(matches_game("", "Hugo - Dofus 3.8"));
         assert!(!matches_game("firefox", "Hugo - Dofus"));
         assert!(!matches_game("Ankama Launcher", "Dofus"));
+    }
+
+    #[test]
+    fn recognizes_only_the_game_launcher() {
+        assert!(launcher_command(
+            b"/nix/store/bin/bash\0/nix/store/pkg/bin/dofus-niri\0"
+        ));
+        assert!(launcher_command(b"/bin/dofus-niri\0"));
+        assert!(!launcher_command(b"/bin/bash\0-c\0dofus-niri\0"));
+        assert!(!launcher_command(b"/bin/other\0dofus-niri\0"));
+    }
+
+    #[test]
+    fn unknown_x_server_needs_explicit_selection() -> Result<()> {
+        let mut x = WindowInfo::default();
+        x.id = 5;
+        x.workspace_id = Some(3);
+        x.app_id = Some("org.freedesktop.Xwayland".into());
+        x.title = Some("Xwayland on :1".into());
+        assert!(nested_server(&x));
+        let windows = [x];
+        let spaces = json!([{"id":3,"output":"eDP-1"}]);
+        let error = select("niri", "auto", None, &windows, &spaces).unwrap_err();
+        assert!(error.to_string().contains("--window-id 5"));
+        assert_eq!(select("niri", "auto", Some(5), &windows, &spaces)?.id, 5);
+        Ok(())
     }
 
     #[test]

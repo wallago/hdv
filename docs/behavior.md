@@ -60,6 +60,17 @@ A cancelled, failed or empty scan skips sync. Return to the Zellij pane and
 press Enter to retry. Once upload starts, a failed Astrub read does not undo
 the upload.
 
+## Dofus inside Xwayland
+
+When using `dofus-niri`, Niri sees the entire nested desktop as one window.
+The scanner recognizes the launcher using the Xwayland process ID and its
+parent command. Keep Dofus in front inside that desktop. Niri cannot detect
+a switch to another application within the same X server.
+
+If process information is unavailable, run `hdv-scan --list-windows` and
+identify the Xwayland window hosting the game. For window ID 5, use
+`hdv-session --window-id 5`. The ID can change after restarting the game.
+
 ## Which prices count
 
 HDV compares **the total for the same item and lot size** on server 3. Each
