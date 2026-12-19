@@ -63,28 +63,19 @@ enum Action {
     Scroll(i32),
 }
 
-/// Position the pointer once and let wlrctl send the item clicks.
-pub(crate) fn open_item(game: &Game, target: Target, single: bool) -> Result<()> {
+/// Position the pointer once and let wlrctl send a single right-click.
+pub(crate) fn open_item(game: &Game, target: Target) -> Result<()> {
     move_pointer(game, target, Action::Move)?;
-    item_sequence(
-        single,
-        |button| click_at_pointer(game, button),
-        thread::sleep,
-    )
+    item_sequence(|button| click_at_pointer(game, button), thread::sleep)
 }
 
 /// Allow the item highlight to settle. Stop immediately if a click fails.
 fn item_sequence(
-    single: bool,
     mut click: impl FnMut(&str) -> Result<()>,
     mut wait: impl FnMut(Duration),
 ) -> Result<()> {
     wait(Duration::from_millis(60));
-    if !single {
-        click("right")?;
-        wait(Duration::from_millis(80));
-    }
-    click("left")
+    click("right")
 }
 
 /// Wayland timestamps use a wrapping millisecond counter with an arbitrary origin.
@@ -271,27 +262,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn item_click_order() -> Result<()> {
-        for (single, expected) in [(false, &["right", "left"][..]), (true, &["left"][..])] {
-            let mut events = Vec::new();
-            item_sequence(
-                single,
-                |button| {
-                    events.push(button.to_owned());
-                    Ok(())
-                },
-                |_| {},
-            )?;
-            assert_eq!(events, expected);
-        }
+    fn item_only_right_clicks_once() -> Result<()> {
+        let mut events = Vec::new();
+        item_sequence(
+            |button| {
+                events.push(button.to_owned());
+                Ok(())
+            },
+            |_| {},
+        )?;
+        assert_eq!(events, ["right"]);
         Ok(())
     }
 
     #[test]
-    fn failed_right_click_cancels_left_click() {
+    fn failed_right_click_is_not_retried() {
         let mut events = Vec::new();
         let result = item_sequence(
-            false,
             |button| {
                 events.push(button.to_owned());
                 Err(Error::Input("focus lost".into()))

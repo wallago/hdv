@@ -13,9 +13,8 @@ inside the sidebar.
 
 ## Usage
 
-For each item, the scanner moves once, waits 60 ms, right-clicks and then
-left-clicks 80 ms later. Both clicks use `wlrctl` and check focus first.
-Use `-vv` to see each command. Add `--single-click` to skip the right-click.
+For each item, the scanner moves once, waits 60 ms, checks focus and sends
+one right-click with `wlrctl`. Use `-vv` to see each command.
 The scanner checks the price label on the left to confirm the detail panel.
 
 Open the game and its HDV list. Run `hdv-session` and press Enter in Zellij.
