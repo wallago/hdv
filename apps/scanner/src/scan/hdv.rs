@@ -295,7 +295,7 @@ pub(crate) struct CachedPanel {
     /// Item results pane, excluding the category sidebar.
     pub results: Rect,
     /// Scrollbar track, which stays fixed while its thumb moves.
-    track: Rect,
+    track: Option<Rect>,
     /// Crop used to confirm that the title is still in place.
     title_region: Rect,
     /// Bright-text mask from the first confirmed capture.
@@ -306,17 +306,32 @@ pub(crate) struct CachedPanel {
 
 impl CachedPanel {
     /// Locates the panel and saves the fixed geometry.
-    pub(crate) fn new(image: &Screenshot, title: TitleAnchor) -> Result<Self> {
+    pub(crate) fn new(image: &Screenshot, title: TitleAnchor, items: bool) -> Result<Self> {
         let panel = locate_panel(image, title)?;
-        let scrollbar = panel.scrollbar.ok_or_else(|| {
-            Error::Ocr("could not locate the HDV scrollbar at startup".to_string())
-        })?;
+        let track = panel.scrollbar.map(|bar| bar.track);
+        let (left, top) = if let Some(rail) = track {
+            (rail.right.max(panel.category_region.right), rail.top)
+        } else if items {
+            // The first category label may be below the first item. Start above the cards.
+            let unit = title.bottom - title.top;
+            let top = title.bottom.saturating_add(2 * unit);
+            // Leave room for the narrow gutter between the sidebar and item cards.
+            tracing::info!("Using panel edges for item scan without a category scrollbar");
+            (
+                panel.category_region.right.saturating_add(unit.div_ceil(2)),
+                top,
+            )
+        } else {
+            return Err(Error::Ocr(
+                "could not locate the HDV scrollbar at startup".into(),
+            ));
+        };
         let title_region = image
             .title_region(title)
             .ok_or_else(|| Error::Ocr("could not crop the confirmed HDV title".to_string()))?;
         let results = Rect {
-            left: scrollbar.track.right.max(panel.category_region.right),
-            top: scrollbar.track.top,
+            left,
+            top,
             right: panel.bounds.right,
             bottom: panel.category_region.bottom,
         };
@@ -326,11 +341,11 @@ impl CachedPanel {
         Ok(Self {
             title,
             region: Rect {
-                top: scrollbar.track.top,
+                top,
                 ..panel.category_region
             },
             results,
-            track: scrollbar.track,
+            track,
             title_region,
             title_pixels: image.masked_title_crop(title_region)?,
             dimensions: image.dimensions(),
@@ -353,13 +368,16 @@ impl CachedPanel {
             ));
         }
 
+        let Some(track) = self.track else {
+            return Ok(None);
+        };
         let unit = self.title.bottom - self.title.top;
         let reference = self
             .region
             .right
             .checked_sub(unit)
             .ok_or_else(|| Error::Ocr("invalid saved HDV sidebar bounds".to_string()))?;
-        Ok(read_scrollbar_thumb(image, self.track, reference, unit))
+        Ok(read_scrollbar_thumb(image, track, reference, unit))
     }
 }
 
@@ -538,7 +556,7 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
         "sidebar right edge",
     )?;
     if viewport_right < left + 2 * inset || !panel_color(fill) {
-        tracing::debug!(
+        tracing::warn!(
             viewport_right,
             left,
             ?fill,
@@ -559,7 +577,7 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
         "sidebar background span",
     )?;
     if viewport_top > sample_y || fill_end <= sample_y {
-        tracing::debug!(
+        tracing::warn!(
             viewport_top,
             fill_end,
             sample_y,
@@ -650,7 +668,7 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
 /// Logs the specific boundary that could not be located.
 fn boundary<T>(result: Option<T>, name: &str) -> Option<T> {
     if result.is_none() {
-        tracing::debug!(boundary = name, "HDV boundary not found");
+        tracing::warn!(boundary = name, "HDV boundary not found");
     }
     result
 }
@@ -1043,7 +1061,7 @@ mod tests {
             right: 140,
             bottom: 34,
         };
-        let panel = CachedPanel::new(&image, title)?;
+        let panel = CachedPanel::new(&image, title, false)?;
         assert_eq!(
             panel.results,
             Rect {
@@ -1053,7 +1071,26 @@ mod tests {
                 bottom: 180
             }
         );
-        assert_eq!(panel.track.left, 82);
+        assert_eq!(panel.track.map(|track| track.left), Some(82));
+        for y in 50..180 {
+            image.pixels[y * 240 + 82..y * 240 + 86].fill([35, 29, 29]);
+        }
+        assert!(CachedPanel::new(&image, title, false).is_err());
+        let items = CachedPanel::new(&image, title, true)?;
+        assert!(items.track.is_none());
+        assert_eq!(items.results.left, 87);
+        assert_eq!(items.results.bottom, 180);
+        for y in 60..145 {
+            let color = match y {
+                60..100 => [74, 62, 74],
+                105..145 => [58, 61, 88],
+                _ => [35, 29, 29],
+            };
+            image.pixels[y * 240 + 90..y * 240 + 215].fill(color);
+        }
+        let rows = crate::scan::items::card_rows(&image, items.results, 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].top, rows[1].top), (60, 105));
         Ok(())
     }
 

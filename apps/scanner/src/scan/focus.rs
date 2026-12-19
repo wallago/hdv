@@ -157,9 +157,9 @@ impl Game {
 /// Identify the initiating HDV pane independently of the shell's working directory.
 fn terminal_id(window: &Value, output: &str) -> Option<u64> {
     let title = window["title"].as_str()?;
-    let pane = title.rsplit('|').next()?.trim();
+    let pane = title.trim();
     if window["app_id"] == "com.mitchellh.ghostty"
-        && pane == format!("HDV · Enter to focus Dofus and scan ({output})")
+        && pane.contains(&format!("HDV · Enter to focus Dofus and scan ({output})"))
     {
         return window["id"].as_u64();
     }
@@ -169,7 +169,53 @@ fn terminal_id(window: &Value, output: &str) -> Option<u64> {
 /// Remember the active session before switching to the game, even if its title changes later.
 pub(crate) async fn session_terminal(niri: &str, output: &str) -> Option<u64> {
     let current = capture::niri_json(niri, "focused-window").await.ok()?;
-    terminal_id(&response_payload(current, "FocusedWindow"), output)
+    let current = response_payload(current, "FocusedWindow");
+    terminal_id(&current, output).or_else(|| {
+        // Direct launches and changing Zellij titles still have a focused Ghostty owner.
+        if current["app_id"] == "com.mitchellh.ghostty" && std::env::var_os("HDV_SESSION").is_some()
+        {
+            current["id"].as_u64()
+        } else {
+            None
+        }
+    })
+}
+
+/// Fall back to the unique named pane when the initial title was unavailable.
+pub(crate) async fn restore(niri: &str, output: &str, initial: Option<u64>) -> Result<()> {
+    let id = if let Some(id) = initial {
+        id
+    } else {
+        let reply = response_payload(capture::niri_json(niri, "windows").await?, "Windows");
+        let mut matches = reply
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| terminal_id(w, output));
+        let Some(id) = matches.next() else {
+            tracing::info!("No HDV Ghostty pane found for focus return");
+            return Ok(());
+        };
+        if matches.next().is_some() {
+            return Err(Error::Input("Multiple HDV terminals match".into()));
+        }
+        id
+    };
+    tracing::info!(window = id, "Returning focus to Ghostty");
+    focus_window(niri, id).await?;
+    for _ in 0..10 {
+        let current = response_payload(
+            capture::niri_json(niri, "focused-window").await?,
+            "FocusedWindow",
+        );
+        if current["id"] == id {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(Error::Input(format!(
+        "Niri did not confirm focus on window {id}"
+    )))
 }
 
 /// Request focus for a specific live Niri window.

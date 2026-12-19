@@ -18,12 +18,11 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
             "use --output <NAME> with --scan-item or --check-categories, or use --list-outputs or --list-windows".to_string()
         )
     })?;
+    tracing::info!(binary = ?std::env::current_exe().ok(), "Starting live scan");
     let terminal = scan::focus::session_terminal(&args.niri_tool, output).await;
     let result = scan_live(args, output).await;
-    if let Some(id) = terminal
-        && let Err(error) = scan::focus::focus_window(&args.niri_tool, id).await
-    {
-        tracing::warn!(%error, id, "Could not return to the HDV terminal");
+    if let Err(error) = scan::focus::restore(&args.niri_tool, output, terminal).await {
+        tracing::warn!(%error, "Could not return to the HDV terminal");
     }
     result
 }
@@ -556,7 +555,7 @@ impl LiveCategoryInterface<'_> {
             }
         };
 
-        match scan::hdv::CachedPanel::new(image, title) {
+        match scan::hdv::CachedPanel::new(image, title, self.args.scan_items) {
             Ok(panel) => Ok(panel),
             Err(Error::Ocr(error)) => {
                 let Some(region) = image.title_region(title) else {
@@ -567,7 +566,7 @@ impl LiveCategoryInterface<'_> {
                 let result = scan::ocr::recognize_line(program, language, &crop).await?;
                 let title =
                     scan::hdv::find_title(&result.words, &result.lines)?.to_screen_rect(region);
-                scan::hdv::CachedPanel::new(image, title)
+                scan::hdv::CachedPanel::new(image, title, self.args.scan_items)
             }
             Err(error) => Err(error),
         }

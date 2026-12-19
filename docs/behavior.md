@@ -23,8 +23,8 @@ hdv-session
 
 Press **Enter** in Zellij. Leave Dofus focused until scanning finishes.
 When the scanner finishes or reports an error, Niri returns to the Ghostty
-window that started the scan. The scanner matches the HDV pane title after
-the last pipe and remembers the window ID before focusing the game. Sync can
+window that started the scan. The launcher remembers the focused Ghostty
+window and the scanner can also find a unique HDV pane by title. Sync can
 continue in the terminal. After the price checks finish, pull down to refresh
 on your phone.
 
@@ -66,19 +66,20 @@ the upload.
 
 ## Run the local scanner with Cargo
 
-From the repository root in the Nix dev shell, start a fresh Zellij session
-with the local scanner and the installed NixOS capture wrapper. Replace 5
+From the repository root in the Nix dev shell, build both binaries. Replace 5
 with the current game window ID.
 
 ```fish
 cargo build --locked -p hdv-scan --bins
-env PATH="/run/wrappers/bin:$PWD/target/debug:$PATH" cargo run --locked -p hdv-scan --bin hdv-session -- --window-id 5
+cargo run --locked -p hdv-scan --bin hdv-session -- --direct --window-id 5
 ```
 
-If the launcher reattaches to an older Zellij session, that session can still
-use its original environment. Close the old HDV session before testing a
-different build. Running the scanner alone from an ordinary shell skips
-capture and sync and does not create the HDV pane.
+The direct command starts immediately in Ghostty. Omit `--direct` to use
+Zellij. Both use the installed NixOS capture wrapper and put the scanner
+beside the launcher first on PATH. Check the startup log for the actual
+scanner path. The scanner remembers the initiating Ghostty window even if
+the pane title changes. If that ID is unavailable it looks for a unique
+matching HDV pane.
 
 ## Dofus inside Xwayland
 
