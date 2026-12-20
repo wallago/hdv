@@ -234,14 +234,26 @@ pub(crate) async fn focus_window(niri: &str, id: u64) -> Result<()> {
     ensure_success(niri, result.status, &result.stderr)
 }
 
-/// Focus once, wait for the switch animation and confirm before the first screenshot.
-pub(crate) async fn activate(niri: &str, output: &str, id: Option<u64>) -> Result<Game> {
+/// Wait for the selected game and guard the first capture after the focus animation.
+pub(crate) async fn activate(
+    niri: &str,
+    output: &str,
+    id: Option<u64>,
+    manual: bool,
+) -> Result<Game> {
     let windows = capture::windows(niri).await?;
     let spaces = response_payload(capture::niri_json(niri, "workspaces").await?, "Workspaces");
     let game = select(niri, output, id, &windows, &spaces)?;
-    tracing::info!(window = game.id, output = %game.output, "Focusing Dofus");
-    focus_window(niri, game.id).await?;
-    for _ in 0..20 {
+    let wait = if manual {
+        tracing::info!(window = game.id, output = %game.output, "Switch to Dofus manually within 15 seconds");
+        Duration::from_secs(15)
+    } else {
+        tracing::info!(window = game.id, output = %game.output, "Focusing Dofus");
+        focus_window(niri, game.id).await?;
+        Duration::from_secs(2)
+    };
+    let deadline = tokio::time::Instant::now() + wait;
+    while tokio::time::Instant::now() < deadline {
         let current = response_payload(
             capture::niri_json(niri, "focused-window").await?,
             "FocusedWindow",
@@ -254,7 +266,7 @@ pub(crate) async fn activate(niri: &str, output: &str, id: Option<u64>) -> Resul
         tokio::time::sleep(Duration::from_millis(75)).await;
     }
     Err(Error::Input(
-        "Niri did not focus Dofus. Scan cancelled.".into(),
+        "Timed out waiting for Dofus focus. Scan cancelled.".into(),
     ))
 }
 

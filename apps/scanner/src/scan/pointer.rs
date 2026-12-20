@@ -207,7 +207,7 @@ pub(crate) fn click_item(game: &Game, target: Target, input: ItemInput, probe: b
         }
     }
     game.check()?;
-    run_click(item_command(input, display))
+    send_item_click(input, display, run_click, thread::sleep)
 }
 
 /// Never silently substitute an input backend during a diagnostic run.
@@ -221,17 +221,31 @@ fn item_display(display: Option<u32>, x11: bool) -> Result<Option<u32>> {
     }
 }
 
-/// Keep both button transitions on the same X connection and use its current cursor.
-fn item_command(input: ItemInput, display: Option<u32>) -> Command {
-    let (ItemInput::XClick, Some(number)) = (input, display) else {
-        return wayland_click();
+/// Match the manual X11 test with separate processes and a held left button.
+/// Always attempt release after dispatching the press, including on command failure.
+fn send_item_click(
+    input: ItemInput,
+    display: Option<u32>,
+    mut send: impl FnMut(Command) -> Result<()>,
+    wait: impl FnOnce(Duration),
+) -> Result<()> {
+    if input != ItemInput::XClick {
+        return send(wayland_click());
+    }
+    let number = display.ok_or_else(|| Error::Input("Missing X11 display".into()))?;
+    let button = |action: &str| {
+        let mut command = Command::new("xdotool");
+        command
+            .env("DISPLAY", format!(":{number}"))
+            .args([action, "1"]);
+        command
     };
-    let mut command = Command::new("xdotool");
-    command
-        .env("DISPLAY", format!(":{number}"))
-        .env("LC_NUMERIC", "C")
-        .args(["mousedown", "1", "sleep", "0.1", "mouseup", "1"]);
-    command
+    let pressed = send(button("mousedown"));
+    if pressed.is_ok() {
+        wait(Duration::from_millis(500));
+    }
+    let released = send(button("mouseup"));
+    pressed.and(released)
 }
 
 /// Wayland timestamps use a wrapping millisecond counter with an arbitrary origin.
@@ -452,19 +466,51 @@ mod tests {
     }
 
     #[test]
-    fn nested_item_uses_selected_display_and_one_held_left_click() {
-        let command = item_command(ItemInput::XClick, Some(7));
-        assert_eq!(command.get_program(), "xdotool");
-        assert!(
-            command
-                .get_envs()
-                .any(|(key, value)| key == "DISPLAY" && value == Some(":7".as_ref()))
+    fn nested_item_uses_selected_display_and_one_held_left_click() -> Result<()> {
+        let mut events = Vec::new();
+        let mut held = Duration::ZERO;
+        send_item_click(
+            ItemInput::XClick,
+            Some(7),
+            |command| {
+                assert_eq!(command.get_program(), "xdotool");
+                assert!(
+                    command
+                        .get_envs()
+                        .any(|(key, value)| key == "DISPLAY" && value == Some(":7".as_ref()))
+                );
+                events.push(
+                    command
+                        .get_args()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>(),
+                );
+                Ok(())
+            },
+            |duration| held = duration,
+        )?;
+        assert_eq!(held, Duration::from_millis(500));
+        assert_eq!(events, [["mousedown", "1"], ["mouseup", "1"]]);
+        Ok(())
+    }
+
+    #[test]
+    fn release_is_attempted_even_after_a_failed_press() {
+        let mut released = false;
+        let result = send_item_click(
+            ItemInput::XClick,
+            Some(1),
+            |command| {
+                if command.get_args().eq(["mouseup", "1"]) {
+                    released = true;
+                    Ok(())
+                } else {
+                    Err(Error::Input("press failed".into()))
+                }
+            },
+            |_| {},
         );
-        assert!(
-            command
-                .get_args()
-                .eq(["mousedown", "1", "sleep", "0.1", "mouseup", "1"])
-        );
+        assert!(result.is_err() && released);
     }
 
     #[test]
@@ -476,16 +522,22 @@ mod tests {
     }
 
     #[test]
-    fn corrected_cursor_still_uses_one_wayland_click() {
-        let command = item_command(ItemInput::XMove, Some(1));
-        assert_eq!(command.get_program(), "wlrctl");
-        assert!(command.get_args().eq(["pointer", "click", "left"]));
-    }
-
-    #[test]
-    fn native_item_uses_one_wayland_left_click() {
-        let command = item_command(ItemInput::Wayland, None);
-        assert_eq!(command.get_program(), "wlrctl");
-        assert!(command.get_args().eq(["pointer", "click", "left"]));
+    fn wayland_button_modes_click_once() -> Result<()> {
+        for (input, display) in [(ItemInput::XMove, Some(1)), (ItemInput::Wayland, None)] {
+            let mut count = 0;
+            send_item_click(
+                input,
+                display,
+                |command| {
+                    count += 1;
+                    assert_eq!(command.get_program(), "wlrctl");
+                    assert!(command.get_args().eq(["pointer", "click", "left"]));
+                    Ok(())
+                },
+                |_| {},
+            )?;
+            assert_eq!(count, 1);
+        }
+        Ok(())
     }
 }

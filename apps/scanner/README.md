@@ -22,7 +22,12 @@ reads the X display dimensions and cursor. When the measured position matches
 Niri's scaled-down coordinates, the scanner retries the Wayland move once
 using logical dimensions. It cancels the click if the cursor is more than
 two pixels off. The separate `--x11-click` option still uses xdotool for both
-movement and button events and requires an exact match.
+movement and button events and requires an exact match. For each item it runs
+separate xdotool commands to press and release button 1 with a 500 ms hold.
+
+Use `--manual-focus` to switch to Dofus yourself within 15 seconds of the prompt.
+The scanner checks the selected window and workspace as usual. It sends no
+Niri focus actions, including on exit. Omit this option for automatic focus.
 
 To test two rows, run `hdv-scan --output auto --scan-item --probe-item -vv`.
 Keep the mouse still. The probe clicks two distinct visible items.

@@ -27,6 +27,9 @@ pub struct Args {
     /// Choose a specific Niri window (see --list-windows).
     #[arg(long, requires = "output")]
     pub window_id: Option<u64>,
+    /// Wait up to 15 seconds for manual focus and leave focus under user control.
+    #[arg(long, requires = "output")]
+    pub manual_focus: bool,
     /// Named Wayland output, or auto for the Dofus workspace.
     #[arg(
         long,

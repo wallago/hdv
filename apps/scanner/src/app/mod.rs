@@ -19,6 +19,9 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         )
     })?;
     tracing::info!(binary = ?std::env::current_exe().ok(), "Starting live scan");
+    if args.manual_focus {
+        return scan_live(args, output).await;
+    }
     let terminal = scan::focus::session_terminal(&args.niri_tool, output).await;
     let result = scan_live(args, output).await;
     if let Err(error) = scan::focus::restore(&args.niri_tool, output, terminal).await {
@@ -27,10 +30,11 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     result
 }
 
-/// All live scan exits return through the terminal restoration step.
+/// Run the scan after the selected game gains focus.
 #[allow(clippy::print_stdout)]
 async fn scan_live(args: &Args, output: &str) -> Result<()> {
-    let game = scan::focus::activate(&args.niri_tool, output, args.window_id).await?;
+    let game =
+        scan::focus::activate(&args.niri_tool, output, args.window_id, args.manual_focus).await?;
     let mut interface = LiveCategoryInterface {
         args,
         output: &game.output,

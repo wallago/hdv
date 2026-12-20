@@ -24,6 +24,7 @@ fn help_lists_the_live_output_option() -> std::io::Result<()> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     for flag in [
         "--output",
+        "--manual-focus",
         "--list-outputs",
         "--ocr-tool",
         "--scan-item",
