@@ -21,7 +21,8 @@ Open the results you want in Dofus, then run this on Linux.
 hdv-session
 ```
 
-Press **Enter** in Zellij. Leave Dofus focused until scanning finishes.
+Press **Enter** in Zellij and switch to Dofus within five seconds of the prompt.
+Leave Dofus focused until scanning finishes.
 When the scanner finishes or reports an error, Niri returns to the Ghostty
 window that started the scan. The launcher remembers the focused Ghostty
 window and the scanner can also find a unique HDV pane by title. Sync can
@@ -30,7 +31,7 @@ on your phone.
 
 ```mermaid
 flowchart TD
-    A["Press Enter in Zellij"] --> B["Start capture and focus Dofus"]
+    A["Press Enter in Zellij"] --> B["Switch to Dofus within five seconds"]
     B --> C["Scan the selected HDV results"]
     C --> D{"Scan completed with prices?"}
     D -->|No| E["Stop without syncing"]
@@ -44,9 +45,8 @@ flowchart TD
 1. **Start capture.** The Rust launcher opens a Zellij tab or session. Enter
    starts the sniffer, which waits for capture to be ready before starting
    `hdv-scan --output auto --scan-item --top -v`.
-2. **Focus the game.** Niri finds the Dofus window and its display, focuses it,
-   waits for the switch and checks focus again. You can start from a terminal
-   on the same laptop screen. The game must already be running.
+2. **Switch to the game.** After five seconds the scanner reads the focused
+   Niri window and its output. It never switches to Dofus on your behalf.
 3. **Read the selected results.** The scanner rewinds the current results list,
    visits items and opens price charts when available. It uses screenshots and
    OCR to navigate. The sniffer collects the lot totals. The session does
@@ -66,31 +66,27 @@ the upload.
 
 ## Run the local scanner with Cargo
 
-From the repository root in the Nix dev shell, build both binaries. Replace 5
-with the current game window ID.
+From the repository root in the Nix dev shell, run the scanner alone.
+
+```fish
+cargo run --release -p hdv-scan -- --scan-item
+```
+
+For the full session, build the local binaries and use the installed NixOS capture wrapper.
 
 ```fish
 cargo build --locked -p hdv-scan --bins
-cargo run --locked -p hdv-scan --bin hdv-session -- --direct --window-id 5
+cargo run --locked -p hdv-scan --bin hdv-session -- --direct
 ```
 
-The direct command starts immediately in Ghostty. Omit `--direct` to use
-Zellij. Both use the installed NixOS capture wrapper and put the scanner
-beside the launcher first on PATH. Check the startup log for the actual
-scanner path. The scanner remembers the initiating Ghostty window even if
-the pane title changes. If that ID is unavailable it looks for a unique
-matching HDV pane.
+Omit `--direct` to use Zellij. The standalone scanner leaves focus alone.
 
 ## Dofus inside Xwayland
 
-When using `dofus-niri`, Niri sees the entire nested desktop as one window.
-The scanner recognizes the launcher using the Xwayland process ID and its
-parent command. Keep Dofus in front inside that desktop. Niri cannot detect
-a switch to another application within the same X server.
-
-If process information is unavailable, run `hdv-scan --list-windows` and
-identify the Xwayland window hosting the game. For window ID 5, use
-`hdv-session --window-id 5`. The ID can change after restarting the game.
+Keep Dofus in front inside the fullscreen nested desktop. Niri sees the
+whole X server as one window. Use output scale 1.0 and match the capture
+resolution. The scanner reads the X display from the window title, checks
+cursor placement and holds button 1 for 500 ms using separate xdotool commands.
 
 ## Which prices count
 
@@ -174,7 +170,7 @@ an unverified observation to Supabase. Rescan to replace it with newer evidence.
 
 | Symptom | Next step |
 | --- | --- |
-| Niri finds multiple clients or misses the game | Run `hdv-scan --list-windows`, then use `hdv-session --window-id 42` with the actual game ID. |
+| Focused window or output is unexpected | Run `hdv-scan --list-windows`, then use `hdv-session --window-id 42` with the actual game ID. |
 | Wrong display | Run `hdv-scan --list-outputs` and restrict the session to a connector, for example `hdv-session eDP-1`. |
 | No Zellij wanted | Run `hdv-sniffer --scan-output auto -v` to start immediately. |
 | No offers appear | Check profession levels, available budget, ingredient prices and the finished ×1 listing in **Verify**. |

@@ -24,12 +24,9 @@ pub struct Args {
     /// Path to the application config file (TOML).
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Choose a specific Niri window (see --list-windows).
-    #[arg(long, requires = "output")]
+    /// Optionally require the manually focused window to match this ID.
+    #[arg(long, requires = "scan_mode")]
     pub window_id: Option<u64>,
-    /// Wait up to 15 seconds for manual focus and leave focus under user control.
-    #[arg(long, requires = "output")]
-    pub manual_focus: bool,
     /// Named Wayland output, or auto for the Dofus workspace.
     #[arg(
         long,
@@ -39,25 +36,13 @@ pub struct Args {
     )]
     pub output: Option<String>,
     /// Scan item results and visit available price charts.
-    #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
+    #[arg(long = "scan-item", group = "scan_mode", conflicts_with_all = ["list_outputs", "list_windows"])]
     pub scan_items: bool,
-    /// Left-click two distinct visible items once each and stop before charts.
-    #[arg(long, requires = "scan_items", conflicts_with_all = ["top", "check_categories"])]
-    pub probe_item: bool,
-    /// Correct Wayland movement using Xwayland cursor readings, then click with wlrctl.
-    #[arg(long, requires = "scan_items", conflicts_with_all = ["x11_click", "check_categories"])]
-    pub x11_move: bool,
-    /// Use xdotool for item clicks inside rootful Xwayland instead of wlrctl.
-    #[arg(long, requires = "scan_items", conflicts_with = "check_categories")]
-    pub x11_click: bool,
-    /// Legacy option. Item rows always receive one left-click.
-    #[arg(long, requires = "scan_items", hide = true)]
-    pub single_click: bool,
     /// Check resource categories in the live HDV sidebar.
-    #[arg(long, requires = "output", group = "scan_mode")]
+    #[arg(long, group = "scan_mode", conflicts_with_all = ["list_outputs", "list_windows"])]
     pub check_categories: bool,
     /// Scroll the selected list to the top before scanning.
-    #[arg(long, requires_all = ["output", "scan_mode"])]
+    #[arg(long, requires = "scan_mode")]
     pub top: bool,
     /// List connected Niri outputs and their logical geometry.
     #[arg(long, conflicts_with = "list_windows")]
@@ -118,29 +103,10 @@ mod tests {
     }
 
     #[test]
-    fn probe_is_limited_to_item_scans_without_rewinding() {
-        let parse = |mode| Args::try_parse_from([BIN, "--output", "auto", mode, "--probe-item"]);
-        assert!(parse("--scan-item").is_ok());
-        assert!(parse("--check-categories").is_err());
-        assert!(
-            Args::try_parse_from([
-                BIN,
-                "--output",
-                "auto",
-                "--scan-item",
-                "--probe-item",
-                "--top"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn x11_movement_is_independent_of_x11_clicks() -> Result<(), clap::Error> {
-        let args = [BIN, "--output", "auto", "--scan-item", "--x11-move"];
-        let parsed = Args::try_parse_from(args)?;
-        assert!(parsed.x11_move && !parsed.x11_click);
-        assert!(Args::try_parse_from(args.into_iter().chain(["--x11-click"])).is_err());
+    fn accepts_focused_window_defaults() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from([BIN, "--scan-item"])?;
+        assert!(args.scan_items);
+        assert!(args.window_id.is_none() && args.output.is_none());
         Ok(())
     }
 
@@ -150,8 +116,6 @@ mod tests {
         assert_eq!(args.output.as_deref(), Some("DP-2"));
         assert!(args.scan_items);
         assert!(!args.top);
-        assert!(!args.x11_click);
-        assert!(!args.probe_item);
 
         let args = Args::try_parse_from([BIN, "--output", "DP-2", "--check-categories", "--top"])?;
         assert!(args.check_categories);

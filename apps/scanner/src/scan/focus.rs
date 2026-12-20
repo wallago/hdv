@@ -51,91 +51,56 @@ fn nested_display(window: &WindowInfo) -> Option<u32> {
         .ok()
 }
 
-/// Recognize the Nix wrapper both as an executable and as a Bash script.
-fn launcher_command(cmdline: &[u8]) -> bool {
-    let mut args = cmdline.split(|&byte| byte == 0);
-    let basename = |arg: &[u8]| arg.rsplit(|&b| b == b'/').next() == Some(b"dofus-niri".as_slice());
-    let Some(program) = args.next() else {
-        return false;
-    };
-    basename(program)
-        || (matches!(program.rsplit(|&b| b == b'/').next(), Some(b"bash" | b"sh"))
-            && args.next().is_some_and(basename))
-}
-
-/// Only accept Xwayland launched by dofus-niri. Never guess from a display number.
-fn launched_by_dofus(pid: u32) -> Option<bool> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let parent = status
-        .lines()
-        .find_map(|line| line.strip_prefix("PPid:"))?
-        .trim()
-        .parse::<u32>()
-        .ok()?;
-    let command = std::fs::read(format!("/proc/{parent}/cmdline")).ok()?;
-    Some(launcher_command(&command))
-}
-
-/// Resolve the workspace to its connector before focusing, including hidden workspaces.
+/// Pin the manually selected window to its current workspace and connector.
+/// The HDV must still be recognized before the scanner can send input.
 fn select(
     niri: &str,
     output: &str,
     id: Option<u64>,
+    focused: u64,
     windows: &[WindowInfo],
     workspaces: &Value,
 ) -> Result<Game> {
-    let mut nested_id = None;
-    let mut candidates = windows.iter().filter_map(|window| {
-        let workspace = window.workspace_id?;
-        let connector = workspaces
-            .as_array()?
-            .iter()
-            .find(|row| row["id"] == workspace)?["output"]
-            .as_str()?;
-        if output != "auto" && connector != output {
-            return None;
-        }
-        let x_display = nested_display(window);
-        if let Some(wanted) = id {
-            if window.id != wanted {
-                return None;
-            }
-        } else if x_display.is_some() {
-            if window.pid.and_then(launched_by_dofus) != Some(true) {
-                nested_id = Some(window.id);
-                return None;
-            }
-        } else if !matches_game(
-            window.app_id.as_deref().unwrap_or_default(),
-            window.title.as_deref().unwrap_or_default(),
-        ) {
-            return None;
-        }
-        Some(Game {
-            niri: niri.to_owned(),
-            id: window.id,
-            workspace,
-            x_display,
-            output: connector.to_owned(),
-        })
-    });
-    let Some(selected) = candidates.next() else {
-        if let Some(window) = nested_id {
-            return Err(Error::Input(format!(
-                "Cannot confirm the Xwayland launcher. If Dofus is visible in window {window}, run hdv-session --window-id {window}."
-            )));
-        }
-        return Err(Error::Input(format!(
-            "No matching Dofus window on {output}. Check hdv-scan --list-windows and pass --window-id ID."
-        )));
-    };
-    if candidates.next().is_some() {
+    if id.is_some_and(|wanted| wanted != focused) {
         return Err(Error::Input(
-            "Several Dofus windows match. Use hdv-scan --list-windows and pass --window-id ID."
-                .into(),
+            "The focused window does not match --window-id".into(),
         ));
     }
-    Ok(selected)
+    let window = windows
+        .iter()
+        .find(|window| window.id == focused)
+        .ok_or_else(|| Error::Input("Focused window disappeared".into()))?;
+    let x_display = nested_display(window);
+    if x_display.is_none()
+        && !matches_game(
+            window.app_id.as_deref().unwrap_or_default(),
+            window.title.as_deref().unwrap_or_default(),
+        )
+    {
+        return Err(Error::Input(
+            "Focus Dofus within five seconds of the prompt".into(),
+        ));
+    }
+    let workspace = window
+        .workspace_id
+        .ok_or_else(|| Error::Input("No workspace for focused window".into()))?;
+    let connector = workspaces
+        .as_array()
+        .and_then(|list| list.iter().find(|row| row["id"] == workspace))
+        .and_then(|row| row["output"].as_str())
+        .ok_or_else(|| Error::Input("No output for focused workspace".into()))?;
+    if output != "auto" && connector != output {
+        return Err(Error::Input(format!(
+            "Dofus is on {connector}, expected {output}"
+        )));
+    }
+    Ok(Game {
+        niri: niri.to_owned(),
+        id: focused,
+        workspace,
+        x_display,
+        output: connector.to_owned(),
+    })
 }
 
 impl Game {
@@ -166,7 +131,9 @@ fn terminal_id(window: &Value, output: &str) -> Option<u64> {
     let title = window["title"].as_str()?;
     let pane = title.trim();
     if window["app_id"] == "com.mitchellh.ghostty"
-        && pane.contains(&format!("HDV · Enter to focus Dofus and scan ({output})"))
+        && pane.contains(&format!(
+            "HDV · Enter then switch to Dofus in 5s ({output})"
+        ))
     {
         return window["id"].as_u64();
     }
@@ -234,40 +201,26 @@ pub(crate) async fn focus_window(niri: &str, id: u64) -> Result<()> {
     ensure_success(niri, result.status, &result.stderr)
 }
 
-/// Wait for the selected game and guard the first capture after the focus animation.
-pub(crate) async fn activate(
-    niri: &str,
-    output: &str,
-    id: Option<u64>,
-    manual: bool,
-) -> Result<Game> {
+/// Give the user a full five seconds, then inspect focus without changing it.
+#[allow(
+    clippy::print_stderr,
+    reason = "The switch prompt must stay visible at every log level"
+)]
+pub(crate) async fn wait_for_game(niri: &str, output: &str, id: Option<u64>) -> Result<Game> {
+    eprintln!("Switch to Dofus now. Scanning starts in 5 seconds.");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let current = response_payload(
+        capture::niri_json(niri, "focused-window").await?,
+        "FocusedWindow",
+    );
+    let focused = current["id"]
+        .as_u64()
+        .ok_or_else(|| Error::Input("No focused window".into()))?;
     let windows = capture::windows(niri).await?;
     let spaces = response_payload(capture::niri_json(niri, "workspaces").await?, "Workspaces");
-    let game = select(niri, output, id, &windows, &spaces)?;
-    let wait = if manual {
-        tracing::info!(window = game.id, output = %game.output, "Switch to Dofus manually within 15 seconds");
-        Duration::from_secs(15)
-    } else {
-        tracing::info!(window = game.id, output = %game.output, "Focusing Dofus");
-        focus_window(niri, game.id).await?;
-        Duration::from_secs(2)
-    };
-    let deadline = tokio::time::Instant::now() + wait;
-    while tokio::time::Instant::now() < deadline {
-        let current = response_payload(
-            capture::niri_json(niri, "focused-window").await?,
-            "FocusedWindow",
-        );
-        if game.focused(&current) {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-            game.check()?;
-            return Ok(game);
-        }
-        tokio::time::sleep(Duration::from_millis(75)).await;
-    }
-    Err(Error::Input(
-        "Timed out waiting for Dofus focus. Scan cancelled.".into(),
-    ))
+    let game = select(niri, output, id, focused, &windows, &spaces)?;
+    game.check()?;
+    Ok(game)
 }
 
 #[cfg(test)]
@@ -279,13 +232,13 @@ mod tests {
     #[test]
     fn terminal_uses_the_pane_title_and_live_window_id() {
         let mut window = json!({"id":3,"app_id":"com.mitchellh.ghostty",
-            "title":"nix-config | HDV · Enter to focus Dofus and scan (auto)"});
+            "title":"nix-config | HDV · Enter then switch to Dofus in 5s (auto)"});
         assert_eq!(terminal_id(&window, "auto"), Some(3));
         window["id"] = json!(77);
-        window["title"] = json!("elsewhere | HDV · Enter to focus Dofus and scan (auto)");
+        window["title"] = json!("elsewhere | HDV · Enter then switch to Dofus in 5s (auto)");
         assert_eq!(terminal_id(&window, "auto"), Some(77));
         assert_eq!(terminal_id(&window, "DP-2"), None);
-        window["title"] = json!("HDV · Enter to focus Dofus and scan (DP-2)");
+        window["title"] = json!("HDV · Enter then switch to Dofus in 5s (DP-2)");
         assert_eq!(terminal_id(&window, "DP-2"), Some(77));
         window["app_id"] = json!("zen.static");
         assert_eq!(terminal_id(&window, "DP-2"), None);
@@ -303,17 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_only_the_game_launcher() {
-        assert!(launcher_command(
-            b"/nix/store/bin/bash\0/nix/store/pkg/bin/dofus-niri\0"
-        ));
-        assert!(launcher_command(b"/bin/dofus-niri\0"));
-        assert!(!launcher_command(b"/bin/bash\0-c\0dofus-niri\0"));
-        assert!(!launcher_command(b"/bin/other\0dofus-niri\0"));
-    }
-
-    #[test]
-    fn unknown_x_server_needs_explicit_selection() -> Result<()> {
+    fn manually_focused_xwayland_supplies_display_and_output() -> Result<()> {
         let mut x = WindowInfo::default();
         x.id = 5;
         x.workspace_id = Some(3);
@@ -322,9 +265,9 @@ mod tests {
         assert_eq!(nested_display(&x), Some(1));
         let windows = [x];
         let spaces = json!([{"id":3,"output":"eDP-1"}]);
-        let error = select("niri", "auto", None, &windows, &spaces).unwrap_err();
-        assert!(error.to_string().contains("--window-id 5"));
-        let selected = select("niri", "auto", Some(5), &windows, &spaces)?;
+        let selected = select("niri", "auto", None, 5, &windows, &spaces)?;
+        assert_eq!(selected.output, "eDP-1");
+        assert!(select("niri", "auto", Some(6), 5, &windows, &spaces).is_err());
         assert_eq!(selected.id, 5);
         assert_eq!(selected.x_display, Some(1));
         Ok(())
@@ -338,16 +281,16 @@ mod tests {
         game.workspace_id = Some(8);
         let spaces = json!([{"id":8,"output":"eDP-1"}]);
         let windows = [game.clone()];
-        let target = select("niri", "auto", None, &windows, &spaces)?;
+        let target = select("niri", "auto", None, 42, &windows, &spaces)?;
         assert_eq!(target.output, "eDP-1");
         assert!(target.focused(&json!({"id":42,"workspace_id":8})));
         assert!(!target.focused(&json!({"id":43,"workspace_id":8})));
         assert!(!target.focused(&Value::Null));
-        assert!(select("niri", "DP-2", None, &windows, &spaces).is_err());
+        assert!(select("niri", "DP-2", None, 42, &windows, &spaces).is_err());
         game.id = 43;
         let both = [windows[0].clone(), game];
-        assert!(select("niri", "auto", None, &both, &spaces).is_err());
-        assert_eq!(select("niri", "auto", Some(43), &both, &spaces)?.id, 43);
+        assert!(select("niri", "auto", None, 44, &both, &spaces).is_err());
+        assert_eq!(select("niri", "auto", None, 43, &both, &spaces)?.id, 43);
         Ok(())
     }
 }

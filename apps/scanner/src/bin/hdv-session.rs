@@ -23,7 +23,7 @@ struct Args {
     /// Absolute sniffer path inherited from the launcher across Zellij sessions.
     #[arg(long, hide = true, requires = "direct")]
     sniffer: Option<PathBuf>,
-    /// Select a Niri window from hdv-scan --list-windows.
+    /// Optionally require a specific window when switching manually.
     #[arg(long)]
     window_id: Option<u64>,
 }
@@ -110,7 +110,7 @@ impl Args {
         let output = &self.output;
         format!(
             r#"layout {{
-    pane name="HDV · Enter to focus Dofus and scan ({output})" command={launcher:?} start_suspended=true focus=true {{
+    pane name="HDV · Enter then switch to Dofus in 5s ({output})" command={launcher:?} start_suspended=true focus=true {{
         args "--direct" "--sniffer" {sniffer:?} "{output}"{window}
     }}
 }}

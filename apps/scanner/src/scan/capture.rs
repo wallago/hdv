@@ -48,9 +48,8 @@ pub(crate) async fn capture_region(program: &str, geometry: &str) -> Result<Vec<
     capture_png(program, "-g", geometry).await
 }
 
-/// Captures an uncompressed PNG and logs capture time.
+/// Captures an uncompressed PNG.
 async fn capture_png(program: &str, selector: &str, area: &str) -> Result<Vec<u8>> {
-    let started = std::time::Instant::now();
     let result = Command::new(program)
         .args([selector, area, "-t", "png", "-l", "0", "-"])
         .output()
@@ -61,12 +60,6 @@ async fn capture_png(program: &str, selector: &str, area: &str) -> Result<Vec<u8
             "capture of '{area}' returned an empty image"
         )));
     }
-    tracing::debug!(
-        selector,
-        area,
-        elapsed_ms = started.elapsed().as_millis(),
-        "Captured screenshot"
-    );
     Ok(result.stdout)
 }
 
@@ -80,11 +73,6 @@ pub(crate) async fn output_geometry(niri: &str, name: &str) -> Result<OutputInfo
 }
 
 impl OutputInfo {
-    /// Output-local dimensions in the compositor's coordinate space.
-    pub(crate) fn logical_size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
     /// Converts a screenshot rectangle to an enclosing logical capture region.
     pub(crate) fn region_geometry(&self, rect: Rect, pixels: (u32, u32)) -> Option<String> {
         let (width, height) = pixels;

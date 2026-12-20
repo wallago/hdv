@@ -27,34 +27,6 @@ pub(crate) struct ItemRow {
     pub chart_visited: bool,
 }
 
-/// Only probe another named item on a separate row below the first.
-pub(crate) fn next_probe_row(first: &ItemRow, page: &[ItemRow]) -> Option<usize> {
-    let name = first.visit_key().0;
-    page.iter().position(|row| {
-        let candidate = row.visit_key().0;
-        row.bounds.top >= first.bounds.bottom && !candidate.is_empty() && candidate != name
-    })
-}
-
-/// Prefer the original second item, then another known name at its current position.
-/// A category OCR change alone should never prevent the second click.
-pub(crate) fn resolve_probe_row(
-    first: &ItemRow,
-    original: &[ItemRow],
-    current: &[ItemRow],
-) -> Option<usize> {
-    let first_name = first.visit_key().0;
-    original.iter().find_map(|prior| {
-        let name = prior.visit_key().0;
-        if name.is_empty() || name == first_name || prior.bounds.top < first.bounds.bottom {
-            return None;
-        }
-        current
-            .iter()
-            .position(|row| row.bounds.top >= first.bounds.bottom && row.visit_key().0 == name)
-    })
-}
-
 /// Captures the results column containing item icons and names.
 pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
     let width = region.right - region.left;
@@ -103,13 +75,10 @@ pub(crate) async fn recognize(
         }
 
         let text_region = item_text_region(row);
-        tracing::debug!(?row, "Retrying item OCR on the card text column");
         let crop = image.grayscale_crop(text_region)?;
         let result = ocr::recognize(program, language, &crop).await?;
         if let Some(item) = item_from_lines(&result.lines, text_region, row) {
             items.push(item);
-        } else {
-            tracing::debug!(?row, "Item name or category unreadable after retry");
         }
     }
     if items.is_empty() {
@@ -228,16 +197,11 @@ pub(crate) enum ChartButton {
     /// The price row was confirmed, with or without a chart button.
     Confirmed(Option<(u32, u32)>),
     /// The price row could not be recognized.
-    Unconfirmed {
-        /// Exact grayscale image passed to Tesseract.
-        crop: Vec<u8>,
-        /// Text returned by Tesseract.
-        text: String,
-    },
+    Unconfirmed,
 }
 
-/// Shared region for OCR and the independent visual probe.
-pub(crate) fn detail_region(
+/// Left panel region for price label recognition.
+fn detail_region(
     image: &Screenshot,
     sidebar: Rect,
     results: Rect,
@@ -274,13 +238,7 @@ pub(crate) async fn chart_button(
     let crop = image.grayscale_crop(detail)?;
     let result = ocr::recognize(program, language, &crop).await?;
     let Some(price) = price_label(&result.lines, detail) else {
-        let text = result
-            .lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Ok(ChartButton::Unconfirmed { crop, text });
+        return Ok(ChartButton::Unconfirmed);
     };
     let center_y = u32::midpoint(price.top, price.bottom);
     let span = (unit * 3 / 4).clamp(7, 20);
@@ -483,7 +441,6 @@ pub(crate) async fn chart_close(
     if let Some(saved) = cache.as_ref()
         && saved.matches(image)?
     {
-        tracing::debug!("Reusing the confirmed market chart close position");
         return Ok(saved.close);
     }
 
@@ -593,56 +550,6 @@ mod tests {
             chart_button: None,
             chart_visited: false,
         }
-    }
-
-    #[test]
-    fn probe_skips_overlapping_and_duplicate_rows() {
-        let first = row("Kouartz");
-        let mut duplicate = row("Kou artz");
-        duplicate.bounds.top = 2;
-        duplicate.bounds.bottom = 3;
-        let mut second = row("Kobalite");
-        assert_eq!(next_probe_row(&first, &[]), None);
-        assert_eq!(next_probe_row(&first, std::slice::from_ref(&second)), None);
-        second.bounds.top = 4;
-        second.bounds.bottom = 5;
-        assert_eq!(
-            next_probe_row(&first, &[duplicate, second, row("Ferrite")]),
-            Some(1)
-        );
-    }
-
-    fn below(name: &str, top: u32) -> ItemRow {
-        let mut item = row(name);
-        item.bounds.top = top;
-        item.bounds.bottom = top + 1;
-        item
-    }
-
-    #[test]
-    fn probe_tolerates_category_noise_and_uses_fresh_positions() {
-        let first = row("Kobalite");
-        let original = [below("Kouartz", 2), below("Ferrite", 4)];
-        let mut moved = below("Kouartz", 6);
-        moved.category = "Fru1t".into();
-        assert_eq!(
-            resolve_probe_row(&first, &original, &[below("Ferrite", 4), moved]),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn probe_uses_another_known_item_when_second_is_unreadable() {
-        let first = row("Kobalite");
-        let original = [below("Kouartz", 2), below("Ferrite", 4)];
-        let current = [
-            row("Kouartz"),
-            below("Kobalite", 2),
-            below("Unknown", 4),
-            below("Ferrite", 6),
-        ];
-        assert_eq!(resolve_probe_row(&first, &original, &current), Some(3));
-        assert_eq!(resolve_probe_row(&first, &original, &current[..3]), None);
     }
 
     #[test]

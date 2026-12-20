@@ -191,7 +191,6 @@ async fn verify_page_selection(
                 && current.at_bottom == position.at_bottom
         });
         if !same_position {
-            tracing::debug!(before = ?position, after = ?next.scroll, "Scrollbar changed during selection");
             return Ok(Some(Stop::PageChangedDuringSelection));
         }
 
@@ -205,11 +204,6 @@ async fn verify_page_selection(
                     && before.bottom.abs_diff(after.bottom) <= 3
             });
             if !found {
-                tracing::debug!(
-                    category = %category.name,
-                    checkbox = ?before,
-                    "Checkbox position could not be matched during selection"
-                );
                 return Ok(Some(Stop::PageChangedDuringSelection));
             }
         }
@@ -245,11 +239,6 @@ async fn select_page(
             ));
         }
         tracing::info!("Select category: {}", category.name);
-        tracing::debug!(
-            category = %category.name,
-            checkbox = ?category.checkbox,
-            "Selecting category from the current frame"
-        );
         interface.click(category.checkbox).await?;
         attempts.push(category.name.clone());
     }

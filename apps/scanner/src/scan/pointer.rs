@@ -63,97 +63,6 @@ enum Action {
     Scroll(i32),
 }
 
-/// Cursor placement and button delivery can use different protocols.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ItemInput {
-    /// Use only Wayland.
-    Wayland,
-    /// Verify the X cursor but deliver the click via the compositor.
-    XMove,
-    /// Use X for both cursor correction and button events.
-    XClick,
-}
-
-/// Allow fractional scaling to round the physical cursor by a pixel or two.
-fn near(a: (u32, u32), b: (u32, u32)) -> bool {
-    a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2
-}
-
-/// Retry with logical extents only when X reports the expected scaled-down point.
-/// An arbitrary offset or a point outside the logical desktop is unsafe to correct.
-fn needs_scale_retry(target: Target, logical: (u32, u32), actual: (u32, u32)) -> Result<bool> {
-    if near(target.point, actual) {
-        return Ok(false);
-    }
-    let (x, y) = target.point;
-    let (w, h) = target.pixels;
-    let (lw, lh) = logical;
-    if x < lw && y < lh && lw < w && lh < h {
-        let scale = |p, size, extent| {
-            u32::try_from(u64::from(p) * u64::from(size) / u64::from(extent)).unwrap_or_default()
-        };
-        if near((scale(x, lw, w), scale(y, lh, h)), actual) {
-            return Ok(true);
-        }
-    }
-    Err(Error::Input(format!(
-        "Observed X cursor {actual:?} does not match target {target:?} or logical scaling {logical:?}. Click cancelled"
-    )))
-}
-
-/// Read only after Xwayland has had time to process the compositor motion.
-fn read_cursor(number: u32) -> Result<(u32, u32)> {
-    thread::sleep(Duration::from_millis(80));
-    cursor_position(&x_query(number, &["getmouselocation", "--shell"])?)
-        .ok_or_else(|| Error::Input("Could not read Xwayland cursor".into()))
-}
-
-/// Place the pointer on the selected row before the probe checks its contents.
-pub(crate) fn hover_item(
-    game: &Game,
-    target: Target,
-    input: ItemInput,
-    probe: bool,
-    logical: (u32, u32),
-) -> Result<()> {
-    let display = item_display(game.x_display, input != ItemInput::Wayland)?;
-    move_pointer(game, target, Action::Move)?;
-    if let Some(number) = display {
-        let geometry = x_query(number, &["getdisplaygeometry"])?;
-        check_geometry(&geometry, target.pixels)?;
-        let actual = read_cursor(number)?;
-        tracing::info!(requested = ?target.point, ?actual, ?logical, "Xwayland cursor after Wayland move");
-        if input == ItemInput::XMove {
-            if needs_scale_retry(target, logical, actual)? {
-                move_pointer(
-                    game,
-                    Target {
-                        pixels: logical,
-                        ..target
-                    },
-                    Action::Move,
-                )?;
-                let corrected = read_cursor(number)?;
-                tracing::info!(requested = ?target.point, ?corrected, "Cursor after Wayland scale correction");
-                if !near(target.point, corrected) {
-                    return Err(Error::Input(format!(
-                        "Wayland correction missed {:?} at {corrected:?}. Click cancelled",
-                        target.point
-                    )));
-                }
-            }
-        } else {
-            game.check()?;
-            let (x, y) = target.point;
-            x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
-        }
-    }
-    let settle_ms = if probe { 5000 } else { 350 };
-    tracing::info!(point = ?target.point, ?input, settle_ms, "Waiting before one item left-click");
-    thread::sleep(Duration::from_millis(settle_ms));
-    Ok(())
-}
-
 /// Query or position the mouse on the specific X server selected in Niri.
 fn x_query(number: u32, args: &[&str]) -> Result<String> {
     let output = Command::new("xdotool")
@@ -168,7 +77,7 @@ fn x_query(number: u32, args: &[&str]) -> Result<String> {
 fn check_geometry(geometry: &str, pixels: (u32, u32)) -> Result<()> {
     if geometry.trim() != format!("{} {}", pixels.0, pixels.1) {
         return Err(Error::Input(format!(
-            "Xwayland size {geometry} differs from screenshot {pixels:?}. Use fullscreen or omit the X11 option"
+            "Xwayland size {geometry} differs from screenshot {pixels:?}. Use fullscreen Xwayland"
         )));
     }
     Ok(())
@@ -185,54 +94,16 @@ fn cursor_position(text: &str) -> Option<(u32, u32)> {
     Some((field("X=")?, field("Y=")?))
 }
 
-/// Refuse an explicit X11 click at a different point. Wayland probes only report X coordinates.
-pub(crate) fn click_item(game: &Game, target: Target, input: ItemInput, probe: bool) -> Result<()> {
-    let display = item_display(game.x_display, input != ItemInput::Wayland)?;
-    if (probe || display.is_some())
-        && let Some(number) = game.x_display
-    {
-        let observation = x_query(number, &["getmouselocation", "--shell"]);
-        let actual = observation.as_deref().ok().and_then(cursor_position);
-        tracing::info!(requested = ?target.point, ?actual, number, "Xwayland cursor before click");
-        let verified = match input {
-            ItemInput::XMove => actual.is_some_and(|point| near(target.point, point)),
-            ItemInput::XClick => actual == Some(target.point),
-            ItemInput::Wayland => true,
-        };
-        if !verified {
-            return Err(Error::Input(format!(
-                "Xwayland cursor {actual:?} missed {:?}. Click cancelled",
-                target.point
-            )));
-        }
-    }
-    game.check()?;
-    send_item_click(input, display, run_click, thread::sleep)
-}
-
-/// Never silently substitute an input backend during a diagnostic run.
-fn item_display(display: Option<u32>, x11: bool) -> Result<Option<u32>> {
-    match (x11, display) {
-        (false, _) => Ok(None),
-        (true, Some(number)) => Ok(Some(number)),
-        (true, None) => Err(Error::Input(
-            "X11 input requires a rootful Xwayland window".into(),
-        )),
-    }
-}
-
-/// Match the manual X11 test with separate processes and a held left button.
+/// Hold X11 button 1 for 500 ms using separate xdotool processes.
 /// Always attempt release after dispatching the press, including on command failure.
 fn send_item_click(
-    input: ItemInput,
     display: Option<u32>,
     mut send: impl FnMut(Command) -> Result<()>,
     wait: impl FnOnce(Duration),
 ) -> Result<()> {
-    if input != ItemInput::XClick {
+    let Some(number) = display else {
         return send(wayland_click());
-    }
-    let number = display.ok_or_else(|| Error::Input("Missing X11 display".into()))?;
+    };
     let button = |action: &str| {
         let mut command = Command::new("xdotool");
         command
@@ -257,22 +128,27 @@ fn timestamp() -> u32 {
 
 /// Move to a target and left-click after the requested delay.
 pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
-    tracing::debug!(
-        output = %game.output,
-        point = ?target.point,
-        screenshot_size = ?target.pixels,
-        "Moving pointer to control"
-    );
     move_pointer(game, target, Action::Move)?;
-    tracing::debug!(wait_ms = settle_ms, "Wayland pointer move acknowledged");
-    if settle_ms != 0 {
-        thread::sleep(Duration::from_millis(settle_ms));
+    if let Some(number) = game.x_display {
+        check_geometry(&x_query(number, &["getdisplaygeometry"])?, target.pixels)?;
+        game.check()?;
+        let (x, y) = target.point;
+        x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
+    }
+    thread::sleep(Duration::from_millis(settle_ms.max(80)));
+    if let Some(number) = game.x_display {
+        let position = x_query(number, &["getmouselocation", "--shell"])?;
+        if cursor_position(&position) != Some(target.point) {
+            return Err(Error::Input(
+                "Xwayland pointer moved away from the target. Click cancelled".into(),
+            ));
+        }
     }
     game.check()?;
-    run_click(wayland_click())
+    send_item_click(game.x_display, run_click, thread::sleep)
 }
 
-/// Controls and native Wayland items use the compositor's left button.
+/// Native Wayland windows use the compositor's left button.
 fn wayland_click() -> Command {
     let mut command = Command::new("wlrctl");
     command.args(["pointer", "click", "left"]);
@@ -282,7 +158,6 @@ fn wayland_click() -> Command {
 /// Report input failures without attempting a second click.
 fn run_click(mut command: Command) -> Result<()> {
     let program = command.get_program().to_string_lossy().into_owned();
-    tracing::debug!(?command, "Sending left-click");
     let result = command.output().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             Error::Input(format!("clicking requires {program} on PATH"))
@@ -291,11 +166,6 @@ fn run_click(mut command: Command) -> Result<()> {
         }
     })?;
     let stderr = String::from_utf8_lossy(&result.stderr);
-    tracing::debug!(
-        status = %result.status,
-        stderr = %stderr.trim(),
-        %program, "Click command finished"
-    );
     if !result.status.success() {
         return Err(Error::Command {
             program,
@@ -437,24 +307,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn corrects_fractional_scale_only_when_observed() -> Result<()> {
-        let logical = (1600, 900);
-        let mut target = Target {
-            point: (1084, 317),
-            pixels: (1920, 1080),
-        };
-        assert!(needs_scale_retry(target, logical, (903, 264))?);
-        assert!(!needs_scale_retry(target, logical, target.point)?);
-        target.point = (1084, 392);
-        assert!(!needs_scale_retry(target, logical, (1083, 391))?);
-        assert!(needs_scale_retry(target, logical, (903, 326))?);
-        assert!(needs_scale_retry(target, logical, (700, 300)).is_err());
-        target.point = (1700, 392);
-        assert!(needs_scale_retry(target, logical, (1416, 326)).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn reads_x_cursor_without_confusing_window_or_screen() {
         assert_eq!(
             cursor_position("WINDOW=9\nY=264\nX=1084\nSCREEN=0"),
@@ -470,7 +322,6 @@ mod tests {
         let mut events = Vec::new();
         let mut held = Duration::ZERO;
         send_item_click(
-            ItemInput::XClick,
             Some(7),
             |command| {
                 assert_eq!(command.get_program(), "xdotool");
@@ -498,7 +349,6 @@ mod tests {
     fn release_is_attempted_even_after_a_failed_press() {
         let mut released = false;
         let result = send_item_click(
-            ItemInput::XClick,
             Some(1),
             |command| {
                 if command.get_args().eq(["mouseup", "1"]) {
@@ -514,30 +364,19 @@ mod tests {
     }
 
     #[test]
-    fn nested_windows_default_to_wayland() -> Result<()> {
-        assert_eq!(item_display(Some(1), false)?, None);
-        assert_eq!(item_display(Some(1), true)?, Some(1));
-        assert!(item_display(None, true).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn wayland_button_modes_click_once() -> Result<()> {
-        for (input, display) in [(ItemInput::XMove, Some(1)), (ItemInput::Wayland, None)] {
-            let mut count = 0;
-            send_item_click(
-                input,
-                display,
-                |command| {
-                    count += 1;
-                    assert_eq!(command.get_program(), "wlrctl");
-                    assert!(command.get_args().eq(["pointer", "click", "left"]));
-                    Ok(())
-                },
-                |_| {},
-            )?;
-            assert_eq!(count, 1);
-        }
+    fn native_wayland_clicks_once() -> Result<()> {
+        let mut count = 0;
+        send_item_click(
+            None,
+            |command| {
+                count += 1;
+                assert_eq!(command.get_program(), "wlrctl");
+                assert!(command.get_args().eq(["pointer", "click", "left"]));
+                Ok(())
+            },
+            |_| {},
+        )?;
+        assert_eq!(count, 1);
         Ok(())
     }
 }
