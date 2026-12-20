@@ -393,6 +393,22 @@ pub(crate) struct Screenshot {
 }
 
 impl Screenshot {
+    /// Build a small synthetic image for pixel-based detector tests.
+    #[cfg(test)]
+    pub(crate) fn fixture(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Self {
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push(pixel(x, y));
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     /// Decodes a PNG capture, expanding palette and low-bit-depth images.
     pub(crate) fn decode(png: &[u8]) -> Result<Self> {
         let mut decoder = png::Decoder::new(Cursor::new(png));

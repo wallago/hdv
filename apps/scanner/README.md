@@ -46,6 +46,12 @@ their state before scrolling. It retries visibly unchecked boxes once.
 The text summary lists discovered categories and the stop reason. Use
 `-v` to see each page, selection, and verification.
 
+The first confirmed chart button anchors the left panel's average price row.
+Later items reuse the label pixels and search that row for a graph immediately
+after the gold kama symbol. The graph can move horizontally with the price.
+A missing or ambiguous match triggers OCR again. The scanner skips the chart
+if it still cannot identify a unique button.
+
 The item scan visits fully visible cards and skips items already visited.
 It checks for movement after scrolling to detect the end. When a chart
 button is present, the scanner opens the chart, confirms its title,

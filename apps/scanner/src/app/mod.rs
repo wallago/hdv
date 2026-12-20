@@ -134,6 +134,7 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     let mut unverified = HashSet::new();
     let mut complete = false;
     let mut chart_cache = None;
+    let mut price_row = None;
     let chart_output = scan::capture::output_geometry(&args.niri_tool, interface.output)
         .await
         .ok();
@@ -153,6 +154,7 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
                 &panel,
                 &mut item,
                 image.dimensions(),
+                &mut price_row,
                 &mut chart_cache,
                 chart_output.as_ref(),
             )
@@ -260,6 +262,7 @@ async fn visit_item(
     panel: &scan::hdv::CachedPanel,
     item: &mut scan::items::ItemRow,
     pixels: (u32, u32),
+    price_row: &mut Option<scan::items::PriceRow>,
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
@@ -283,15 +286,8 @@ async fn visit_item(
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
-        match scan::items::chart_button(
-            &current,
-            panel.region,
-            panel.results,
-            panel.title,
-            &args.ocr_tool,
-            &args.language,
-        )
-        .await
+        match scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
+            .await
         {
             Ok(scan::items::ChartButton::Confirmed(button)) => {
                 item.chart_button = button;
