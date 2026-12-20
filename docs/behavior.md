@@ -122,7 +122,7 @@ of ×1, ×10, ×100 and ×1000 has its own Astrub timestamp. Reading the API aga
 does not make an old listing fresh.
 
 The phone gets positive prices from the latest local observation per item
-within 24 hours. An unavailable lot stays absent even if an older scan had a
+within seven days. An unavailable lot stays absent even if an older scan had a
 price. Astrub dates use Europe/Paris time.
 
 | Status | Meaning | What to do |
@@ -133,11 +133,13 @@ price. Astrub dates use Europe/Paris time.
 | Mismatch | The totals differ within the 24-hour window. | Compare the same pack size in game. |
 | Unverified | Evidence is missing, a timestamp is unusable, or a manual entry supersedes the scan. | Obtain a fresh scan and check Astrub. |
 
-By default every purchase and sale in a calculation must be verified.
-**Include unverified scans under 6h** also allows recent positive local scans
-when Astrub is missing, older or different. Those deals are marked unverified.
-A manual entry as recent as the scan or newer blocks that lot in both modes
-until a newer scan arrives. Astrub alone cannot supply a missing local price.
+The phone uses the newest usable scan or cached Astrub price per lot.
+Astrub-only estimates are unverified. Estimates at least a day old need
+verification before buying. Prices over seven days old and future dates are
+excluded. A newer manual entry blocks that lot until superseded.
+**Verified prices only** requires a matching scan and Astrub total under six
+hours old for every ingredient and sale. The phone can only see Astrub items
+already cached by Linux. Use Verify to request more items.
 
 ## How the phone compares options
 
@@ -146,10 +148,9 @@ levels, then tap **Save profile**. The settings stay on that device across
 sign-ins. Character level 85 is informational. Each craft uses its own profession
 level, so leave a profession blank to skip its recipes.
 
-With 500,000 K in your wallet, a 50,000 K reserve and **Kamas to invest** set
-to 500k, each option can cost at most **450,000 K including fees**. With no
-wallet entered, the selected cap applies. Each row is an alternative, so buying
-several rows can exceed your budget.
+With 500,000 K in your wallet and 100,000 K kept aside, each option can
+cost at most **400,000 K including fees**. Set a wallet before comparing
+options. Each row is an alternative, so buying several can exceed your budget.
 
 - **Crafts** loads recipes from DofusDB and prices one finished item at ×1.
   The shopping list combines whole lots to cover each ingredient. You pay
@@ -161,7 +162,7 @@ several rows can exceed your budget.
 
 The fee is 2% of each listing total, rounded down separately. Net profit is
 sale revenue minus purchases and fees. ROI is net profit divided by purchases.
-Only positive results within budget appear, sorted by net profit then ROI.
+Only positive results within budget appear, verified first, then sorted by net profit and ROI.
 The app does not estimate demand, time to sell or relisting costs.
 
 ### Example from a past scan

@@ -40,13 +40,13 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
 }
 
 function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
-  const [choice, setChoice] = useState(savedChoice);
+  const [profile, setProfile] = useState(savedChoice);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState(false);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(Date.now);
-  const [local, setLocal] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const token = ++request.current;
@@ -68,7 +68,7 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
       request.current++;
     };
   }, [refresh]);
-  const jobs = choice.profile.jobs;
+  const jobs = profile.jobs;
   useEffect(() => {
     const controller = new AbortController();
     setRecipes([]);
@@ -92,32 +92,43 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
     void load();
     return () => controller.abort();
   }, [jobs]);
-  const budget = availableBudget(choice);
+  const budget = availableBudget(profile);
   const rows = useMemo(() => (snapshot ? evidence(snapshot, now) : []), [snapshot, now]);
   const result = useMemo(
-    () => calculate(rows, recipes, choice.profile, budget, local),
-    [rows, recipes, choice.profile, budget, local],
+    () => calculate(rows, recipes, profile, budget, !verifiedOnly),
+    [rows, recipes, profile, budget, verifiedOnly],
   );
   const message = error
     ? "Could not load scans. Pull down to retry."
     : !snapshot
       ? "Loading scan…"
-      : !budget
-        ? "No kamas available. Check wallet and reserve."
-        : null;
+      : profile.wallet === null
+        ? "Set your wallet in Player settings to see affordable options."
+        : !budget
+          ? "No kamas available. Check wallet and reserve."
+          : null;
   return (
     <>
       <Settings
-        choice={choice}
+        profile={profile}
         onChange={(value) => {
           saveChoice(value);
-          setChoice(value);
+          setProfile(value);
         }}
       />
       <label className="include">
-        <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
-        Include unverified scans under 6h
+        <input
+          type="checkbox"
+          checked={verifiedOnly}
+          onChange={(e) => setVerifiedOnly(e.target.checked)}
+        />
+        Verified prices only (under 6h)
       </label>
+      {snapshot && !error && (
+        <p className="coverage">
+          {result.stats.lots} usable lot prices · {result.stats.items} items
+        </p>
+      )}
       <Pager
         onRefresh={refresh}
         pages={[
@@ -133,14 +144,30 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
                 ) : message ? (
                   <p>{message}</p>
                 ) : (
-                  <Offers names={names} deals={result.crafts} />
+                  <Offers
+                    names={names}
+                    deals={result.crafts}
+                    counts={result.stats.crafts}
+                    kind="crafts"
+                    verifiedOnly={verifiedOnly}
+                  />
                 )}
               </>
             ),
           },
           {
             title: "Split lots",
-            content: message ? <p>{message}</p> : <Offers names={names} deals={result.splits} />,
+            content: message ? (
+              <p>{message}</p>
+            ) : (
+              <Offers
+                names={names}
+                deals={result.splits}
+                counts={result.stats.splits}
+                kind="splits"
+                verifiedOnly={verifiedOnly}
+              />
+            ),
           },
           {
             title: "Verify",

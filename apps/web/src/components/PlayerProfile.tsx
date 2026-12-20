@@ -46,7 +46,7 @@ export function PlayerProfile({
               min={0}
               max={Number.MAX_SAFE_INTEGER}
               defaultValue={profile.wallet ?? ""}
-              placeholder="Optional"
+              required
             />
           </label>
           <label>
@@ -60,10 +60,7 @@ export function PlayerProfile({
               defaultValue={profile.reserve}
             />
           </label>
-          <p>
-            Leave the wallet blank to use only your investment budget. The reserve applies to your
-            wallet.
-          </p>
+          <p>Available to invest is your wallet minus the amount you keep aside.</p>
           <label>
             Character level
             <input

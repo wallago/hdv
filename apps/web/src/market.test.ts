@@ -83,8 +83,8 @@ test("a newer manual price blocks even the local mode", () => {
 test("wallet, reserve and invalid stored levels", () => {
   const p = readProfile({ wallet: 500000, reserve: 50000, level: 85, jobs: { Paysan: 201 } });
   expect(p.jobs).toEqual({});
-  expect(availableBudget({ profile: p, budget: 500000 })).toBe(450000);
-  expect(availableBudget({ profile: p, budget: 0 })).toBe(0);
+  expect(availableBudget(p)).toBe(450000);
+  expect(availableBudget({ ...p, reserve: 600000 })).toBe(0);
 });
 
 test("matches the Astrub craft fee and profit for a 9489 K sale", () => {
@@ -94,4 +94,40 @@ test("matches the Astrub craft fee and profit for a 9489 K sale", () => {
   const result = calculate(rows, [single], profile, 500000, true);
   expect(result.crafts[0]).toMatchObject({ cost: 7335, fee: 189, profit: 1965 });
   expect(((result.crafts[0]?.roi ?? 0) * 100).toFixed(1)).toBe("26.8");
+});
+
+test("Astrub alone prices a craft or split but never verifies it", () => {
+  const result = calc({ ...snapshot, local: [] }, 400000, true);
+  expect(result.splits[0]).toMatchObject({
+    verified: false,
+    profit: 6691,
+    sale: { source: "Astrub" },
+  });
+  expect(result.crafts[0]).toMatchObject({ verified: false, profit: 8737 });
+  expect(calc({ ...snapshot, local: [] }).splits).toHaveLength(0);
+});
+test("use a 6h03 scan, exclude expired and future prices", () => {
+  for (const hours of [6.05, 24, 168, 169, -1]) {
+    const time = new Date(now - hours * 3600000).toISOString();
+    const scan = local.map((row) => ({ ...row, seen_at: time }));
+    for (const data of [
+      { local: scan, checks: [] },
+      { local: [], checks: snapshot.checks.map((row) => ({ ...row, recorded_at: time })) },
+    ]) {
+      expect(calc(data, 400000, true).splits).toHaveLength(hours >= 0 && hours <= 168 ? 1 : 0);
+    }
+  }
+});
+test("newer Astrub quote wins once per lot and mismatches are unverified", () => {
+  const checks = snapshot.checks.map((row) => ({
+    ...row,
+    recorded_at: new Date(now).toISOString(),
+    price: row.lot_size === 10 ? 7000 : row.price,
+  }));
+  const result = calc({ local, checks }, 400000, true);
+  expect(result.splits).toHaveLength(1);
+  expect(result.splits[0]).toMatchObject({ cost: 7000, verified: false });
+  expect(result.stats).toMatchObject({ lots: 3, items: 2, splits: { incomplete: 1 } });
+  expect(calc(snapshot, 10).stats.splits.overBudget).toBe(1);
+  expect(calc({ local: [], checks: [] }).stats.crafts.incomplete).toBe(1);
 });
