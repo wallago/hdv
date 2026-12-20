@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{self, IsTerminal, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -188,10 +189,41 @@ fn matches_lot(rows: &Value, change: &Value) -> bool {
     })
 }
 
+/// Show one transient line during a request, or one plain line in redirected logs.
+#[derive(Debug)]
+struct Progress {
+    /// Clear the live line before warnings, errors and summaries.
+    live: bool,
+}
+
+impl Progress {
+    /// Report the current position, including the request about to start.
+    fn show(message: std::fmt::Arguments<'_>) -> Self {
+        let mut output = io::stderr().lock();
+        let live = output.is_terminal();
+        if live {
+            let _ = write!(output, "\rAstrub {message}");
+            let _ = output.flush();
+        } else {
+            let _ = writeln!(output, "Astrub {message}");
+        }
+        Self { live }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.live {
+            let _ = write!(io::stderr(), "\r\x1b[2K");
+        }
+    }
+}
+
 /// Publish consecutive changes for one item together, then refresh its Supabase cache.
 fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
     let mut verified = 0;
     let mut submitted = 0;
+    let mut position = 0;
     for group in changes.chunk_by(|a, b| a["item_id"] == b["item_id"]) {
         let item = group[0]["item_id"]
             .as_u64()
@@ -200,6 +232,7 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
         let mut accepted = Vec::new();
         let mut failure = None;
         for change in group {
+            position += 1;
             let event = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -213,6 +246,12 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
                 eprintln!("Skipping stale or invalid Astrub observation for {item}");
                 continue;
             };
+            let _progress = Progress::show(format_args!(
+                "Publish [{position}/{}] item #{item} ×{} · {} K",
+                changes.len(),
+                change["lot_size"],
+                change["price"]
+            ));
             if let Err(error) = client.publish(&body) {
                 failure = Some(format!(
                     "Astrub item {item} x{} failed: {error}",
@@ -225,7 +264,16 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
             std::thread::sleep(Duration::from_secs(1));
         }
         if !accepted.is_empty() {
-            let rows = check(client, item)?;
+            let rows = {
+                let _progress = Progress::show(format_args!(
+                    "Verify [{position}/{}] item #{item} · {} lots",
+                    changes.len(),
+                    accepted.len()
+                ));
+                let result = check(client, item)?;
+                std::thread::sleep(Duration::from_secs(1));
+                result
+            };
             for change in accepted {
                 if matches_lot(&rows, change) {
                     verified += 1;
@@ -236,7 +284,6 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
                     );
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
         }
         if let Some(error) = failure {
             return Err(Error::Config(error));
@@ -265,22 +312,25 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
         .max()
         .unwrap_or_default();
     let path = dir.join(format!("{stamp}.json"));
-    fs::write(
-        &path,
-        serde_json::to_vec(batch).map_err(std::io::Error::other)?,
-    )?;
+    fs::write(&path, serde_json::to_vec(batch).map_err(io::Error::other)?)?;
     eprintln!(
         "Scan complete. Saved {} items to {}",
         batch.lots.len(),
         path.display()
     );
-    client.send(batch).map_err(Error::Config)?;
+    {
+        let _progress = Progress::show(format_args!("sync pending · uploading scan to Supabase"));
+        client.send(batch).map_err(Error::Config)?;
+    }
     eprintln!("Supabase accepted the scan");
     let mut remote = BTreeMap::new();
     let mut failed = 0;
-    let requested = client
-        .rpc("requested_items", &json!({}))
-        .map_err(Error::Config)?;
+    let requested = {
+        let _progress = Progress::show(format_args!("loading verification queue"));
+        client
+            .rpc("requested_items", &json!({}))
+            .map_err(Error::Config)?
+    };
     let mut ids = requested
         .as_array()
         .ok_or_else(|| Error::Config("Invalid queue".into()))?
@@ -298,8 +348,18 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
             .map(|lot| lot.item)
             .filter(|id| !queued.contains(id)),
     );
-    for item in ids {
-        match check(client, item) {
+    for (index, &item) in ids.iter().enumerate() {
+        let result = {
+            let _progress = Progress::show(format_args!(
+                "Compare [{}/{}] item #{item}",
+                index + 1,
+                ids.len()
+            ));
+            let result = check(client, item);
+            std::thread::sleep(Duration::from_secs(1));
+            result
+        };
+        match result {
             Ok(rows) => {
                 remote.insert(item, rows);
             }
@@ -311,13 +371,12 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(1));
     }
     let changes = differences(batch, &remote);
     let review = dir.join(format!("{stamp}.changes.json"));
     fs::write(
         &review,
-        serde_json::to_vec_pretty(&changes).map_err(std::io::Error::other)?,
+        serde_json::to_vec_pretty(&changes).map_err(io::Error::other)?,
     )?;
     eprintln!(
         "{} differing lots saved in {}",
