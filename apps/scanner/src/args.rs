@@ -41,6 +41,9 @@ pub struct Args {
     /// Left-click two distinct visible items once each and stop before charts.
     #[arg(long, requires = "scan_items", conflicts_with_all = ["top", "check_categories"])]
     pub probe_item: bool,
+    /// Position and verify the Xwayland cursor, then click with wlrctl.
+    #[arg(long, requires = "scan_items", conflicts_with_all = ["x11_click", "check_categories"])]
+    pub x11_move: bool,
     /// Use xdotool for item clicks inside rootful Xwayland instead of wlrctl.
     #[arg(long, requires = "scan_items", conflicts_with = "check_categories")]
     pub x11_click: bool,
@@ -127,6 +130,15 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn x11_movement_is_independent_of_x11_clicks() -> Result<(), clap::Error> {
+        let args = [BIN, "--output", "auto", "--scan-item", "--x11-move"];
+        let parsed = Args::try_parse_from(args)?;
+        assert!(parsed.x11_move && !parsed.x11_click);
+        assert!(Args::try_parse_from(args.into_iter().chain(["--x11-click"])).is_err());
+        Ok(())
     }
 
     #[test]

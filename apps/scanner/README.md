@@ -9,14 +9,16 @@ inside the sidebar.
 - Niri with the Wayland virtual pointer protocol enabled.
 - `grim` for output capture.
 - `wlrctl` on `PATH` for controls and default item clicks.
-- `xdotool` only for optional `--x11-click` inside rootful Xwayland.
+- `xdotool` for `--x11-move` or `--x11-click` inside rootful Xwayland.
 - Tesseract with the French and English language data (`fra` and `eng`).
 
 ## Usage
 
 The scanner targets the center of the row, waits 350 ms, checks focus and runs
 `wlrctl pointer click left` once. Use `-vv` to see the command and exit status.
-With `--x11-click`, use fullscreen rootful Xwayland at the capture resolution.
+For fullscreen rootful Xwayland at the capture resolution, use `--x11-move`
+to correct the cursor with xdotool and click with wlrctl. Alternatively,
+`--x11-click` uses xdotool for both correction and button events.
 The scanner moves the X cursor directly after the Wayland move and checks its
 position before clicking. A size or position mismatch cancels the click.
 
@@ -25,8 +27,9 @@ Keep the mouse still. The probe clicks two distinct visible items.
 For each it hovers for five seconds and rechecks the item name before clicking.
 A changed or unreadable name cancels the click. On rootful Xwayland the probe
 logs the requested point and the X cursor position when xdotool is available.
-It left-clicks once, waits two seconds and
-checks the panel. It looks up the second item again by name. If that name
+It left-clicks once, waits two seconds and checks the panel. The probe logs
+how many pixels in the OCR area changed in brightness by at least 24 out of
+255. Background animations can also change this count. It looks up the second item again by name. If that name
 is unreadable, it tries another item seen in both captures below the first
 row. Use `-vv` to compare both row lists. Without a match it stops after
 one click. It skips title clicks, charts and scrolling. The final count reports visible

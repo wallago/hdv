@@ -357,7 +357,7 @@ async fn check_probe_target(
     panel: &scan::hdv::CachedPanel,
     item: &scan::items::ItemRow,
     target: scan::pointer::Target,
-) -> Result<()> {
+) -> Result<scan::hdv::Screenshot> {
     let args = interface.args;
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let image = scan::hdv::Screenshot::decode(&png)?;
@@ -379,6 +379,32 @@ async fn check_probe_target(
             "Probe row changed or became unreadable during hover. Click cancelled".into(),
         ));
     }
+    Ok(image)
+}
+
+/// Report visual changes in the left crop without treating animations as confirmation.
+fn log_probe_change(
+    before: &scan::hdv::Screenshot,
+    after: &scan::hdv::Screenshot,
+    panel: &scan::hdv::CachedPanel,
+) -> Result<()> {
+    let area = scan::items::detail_region(after, panel.region, panel.results, panel.title)?;
+    let mut changed = 0_u64;
+    let mut total = 0_u64;
+    for y in area.top..area.bottom {
+        for x in area.left..area.right {
+            let old = scan::hdv::luminance(before.pixel(x, y));
+            let new = scan::hdv::luminance(after.pixel(x, y));
+            changed += u64::from(old.abs_diff(new) >= 24);
+            total += 1;
+        }
+    }
+    tracing::info!(
+        ?area,
+        changed,
+        total,
+        "Left panel pixel changes after click"
+    );
     Ok(())
 }
 
@@ -404,15 +430,24 @@ async fn visit_item(
     tracing::info!("Open item: {}", item.name);
     tracing::debug!(point = ?target.point, "Item click target");
     let click_point = target.point;
-    let (x11, probe) = (args.x11_click, args.probe_item);
-    tokio::task::spawn_blocking(move || scan::pointer::hover_item(&output, target, x11, probe))
+    let probe = args.probe_item;
+    let input = if args.x11_click {
+        scan::pointer::ItemInput::XClick
+    } else if args.x11_move {
+        scan::pointer::ItemInput::XMove
+    } else {
+        scan::pointer::ItemInput::Wayland
+    };
+    tokio::task::spawn_blocking(move || scan::pointer::hover_item(&output, target, input, probe))
         .await
         .map_err(|error| Error::Input(format!("Item hover failed: {error}")))??;
-    if probe {
-        check_probe_target(interface, panel, item, target).await?;
-    }
+    let before = if probe {
+        Some(check_probe_target(interface, panel, item, target).await?)
+    } else {
+        None
+    };
     let output = interface.game.clone();
-    tokio::task::spawn_blocking(move || scan::pointer::click_item(&output, target, x11, probe))
+    tokio::task::spawn_blocking(move || scan::pointer::click_item(&output, target, input, probe))
         .await
         .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
     tokio::time::sleep(Duration::from_millis(if probe { 2000 } else { 100 })).await;
@@ -421,6 +456,9 @@ async fn visit_item(
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
+        if let Some(previous) = &before {
+            log_probe_change(previous, &current, panel)?;
+        }
         match scan::items::chart_button(
             &current,
             panel.region,

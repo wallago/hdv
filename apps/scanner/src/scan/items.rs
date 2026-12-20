@@ -236,15 +236,13 @@ pub(crate) enum ChartButton {
     },
 }
 
-/// Finds the chart icon to the right of the price label in the item detail panel.
-pub(crate) async fn chart_button(
+/// Shared region for OCR and the independent visual probe.
+pub(crate) fn detail_region(
     image: &Screenshot,
     sidebar: Rect,
     results: Rect,
     title: TitleAnchor,
-    program: &str,
-    language: &str,
-) -> Result<ChartButton> {
+) -> Result<Rect> {
     let (width, height) = image.dimensions();
     let unit = title.bottom - title.top;
     let detail = Rect {
@@ -259,6 +257,20 @@ pub(crate) async fn chart_button(
         ));
     }
 
+    Ok(detail)
+}
+
+/// Finds the chart icon to the right of the price label in the item detail panel.
+pub(crate) async fn chart_button(
+    image: &Screenshot,
+    sidebar: Rect,
+    results: Rect,
+    title: TitleAnchor,
+    program: &str,
+    language: &str,
+) -> Result<ChartButton> {
+    let detail = detail_region(image, sidebar, results, title)?;
+    let unit = title.bottom - title.top;
     let crop = image.grayscale_crop(detail)?;
     let result = ocr::recognize(program, language, &crop).await?;
     let Some(price) = price_label(&result.lines, detail) else {
