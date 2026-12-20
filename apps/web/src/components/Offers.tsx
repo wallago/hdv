@@ -8,65 +8,119 @@ function key(offer: Offer) {
   return `${offer.item_id}/${offer.lot_size}`;
 }
 
-export function Offers({ names, deals }: { names: NameLookup; deals: Deal[] }) {
+function quote(offer: Offer) {
+  const hours = Math.floor(offer.age / 3600000);
+  const age = hours < 1 ? "<1h" : hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+  return `${offer.source} · ${age} old${offer.status === "Mismatch" ? " · prices disagree" : ""}`;
+}
+
+export function Offers({
+  names,
+  deals,
+  counts,
+  kind,
+  verifiedOnly,
+}: {
+  names: NameLookup;
+  deals: Deal[];
+  counts: { incomplete: number; overBudget: number; unprofitable: number };
+  kind: "crafts" | "splits";
+  verifiedOnly: boolean;
+}) {
   const [limit, setLimit] = useState(15);
-  if (!deals.length)
-    return (
-      <p className="empty">
-        No positive spread within your budget. Open Verify to check missing prices.
-      </p>
-    );
+  const pending = deals.filter((d) => !d.verified).length;
   return (
     <section className="offers">
-      <p className="hint">
-        Each option uses current listings. Confirm stock and price before buying. Profit requires
-        every lot to sell.
-      </p>
-      {deals
-        .slice(0, limit)
-        .map(({ recipe, sale, profit, buys, cost, fee, listings, roi, verified }) => (
-          <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
-            <small>
-              {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
-              {verified ? "Verified" : <em>Unverified · check in game</em>}
-            </small>
-            <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
-            <div className="metrics">
-              <div>
-                Cost<strong>{kamas(cost)} K</strong>
-              </div>
-              <div>
-                HDV fee<strong>{kamas(fee)} K</strong>
-              </div>
-              <div>
-                Net profit<strong className="net">+{kamas(profit)} K</strong>
-              </div>
-            </div>
+      {deals.length > 0 && (
+        <p className="hint">
+          Options {deals.length} · To verify {pending}
+        </p>
+      )}
+      {counts.incomplete > 0 && (
+        <p className="hint">
+          {kind === "crafts"
+            ? `Missing ingredient or ×1 sale prices for ${counts.incomplete} ${counts.incomplete === 1 ? "recipe" : "recipes"}. Open Verify to find them.`
+            : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}. Check other sizes in Verify.`}
+        </p>
+      )}
+      {!deals.length && (
+        <div className="empty">
+          {counts.overBudget > 0 && <p>Over budget including fees · {counts.overBudget}</p>}
+          {counts.unprofitable > 0 && <p>No profit after fees · {counts.unprofitable}</p>}
+          {!counts.incomplete && !counts.overBudget && !counts.unprofitable && (
             <p>
-              List {listings} × lot of {sale.lot_size} at {kamas(sale.price)} K each ·{" "}
-              {(roi * 100).toFixed(1)}% ROI
+              {kind === "crafts"
+                ? "No recipes to compare yet. Check your profession levels and recipe availability."
+                : "No usable prices. Scan items or request Astrub prices in Verify."}
             </p>
-            <details open={!recipe}>
-              <summary>Shopping list · {buys.length} lines</summary>
-              {buys.map(({ offer, count }) => (
-                <div className="purchase" key={key(offer)}>
-                  <ItemName itemId={offer.item_id} lookup={names} /> · {count} × lot of{" "}
-                  {offer.lot_size} at {kamas(offer.price)} K
-                  {recipe && (
-                    <small>
-                      Need {recipe.ingredients.find((i) => i.id === offer.item_id)?.quantity} units
-                      total
-                    </small>
+          )}
+          {verifiedOnly && (
+            <p>Turn off verified-only filtering to include estimates up to 7 days old.</p>
+          )}
+        </div>
+      )}
+      {deals.length > 0 && (
+        <>
+          <p className="hint">
+            Estimates use saved prices up to 7 days old. Confirm stock and price before buying.
+            Profit requires every lot to sell.
+          </p>
+          {deals
+            .slice(0, limit)
+            .map(({ recipe, sale, profit, buys, cost, fee, listings, roi, verified }) => (
+              <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
+                <small>
+                  {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
+                  {verified ? (
+                    "Verified"
+                  ) : (
+                    <em>
+                      {[sale, ...buys.map((b) => b.offer)].some((o) => o.age >= 86400000)
+                        ? "1–7 days old · verify before buying"
+                        : "Unverified · check in game"}
+                    </em>
                   )}
+                </small>
+                <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
+                <div className="metrics">
+                  <div>
+                    Cost<strong>{kamas(cost)} K</strong>
+                  </div>
+                  <div>
+                    HDV fee<strong>{kamas(fee)} K</strong>
+                  </div>
+                  <div>
+                    Net profit<strong className="net">+{kamas(profit)} K</strong>
+                  </div>
                 </div>
-              ))}
-            </details>
-          </article>
-        ))}
-      {deals.length > limit && (
-        <button type="button" className="chip" onClick={() => setLimit(limit + 15)}>
-          Show more
-        </button>
+                <p>
+                  List {listings} × lot of {sale.lot_size} at {kamas(sale.price)} K each ·{" "}
+                  {(roi * 100).toFixed(1)}% ROI
+                </p>
+                <small>Sale · {quote(sale)}</small>
+                <details open={!recipe}>
+                  <summary>Shopping list · {buys.length} lines</summary>
+                  {buys.map(({ offer, count }) => (
+                    <div className="purchase" key={key(offer)}>
+                      <ItemName itemId={offer.item_id} lookup={names} /> · {count} × lot of{" "}
+                      {offer.lot_size} at {kamas(offer.price)} K<small>{quote(offer)}</small>
+                      {recipe && (
+                        <small>
+                          Need {recipe.ingredients.find((i) => i.id === offer.item_id)?.quantity}{" "}
+                          units total
+                        </small>
+                      )}
+                    </div>
+                  ))}
+                </details>
+              </article>
+            ))}
+          {deals.length > limit && (
+            <button type="button" className="chip" onClick={() => setLimit(limit + 15)}>
+              Show more
+            </button>
+          )}
+        </>
       )}
     </section>
   );
@@ -136,7 +190,11 @@ export function Verify({
                   ×{row.lot_size} · {row.status}
                 </strong>
                 <small>
-                  HDV {kamas(row.price)} K · {new Date(row.seen_at).toLocaleString()}
+                  HDV{" "}
+                  {row.scan
+                    ? `${kamas(row.scan.price)} K · ${new Date(row.scan.seen_at).toLocaleString()}`
+                    : "—"}
+                  {!row.usable && " · excluded from calculations"}
                 </small>
                 <small>
                   Astrub {row.remote?.price ? kamas(row.remote.price) : "—"} K ·{" "}

@@ -100,22 +100,55 @@ export async function catalogue(job: Job, level: number, signal: AbortSignal): P
   throw new Error("Cancelled");
 }
 
+const DAY = 86_400_000;
+
 export function evidence(snapshot: Snapshot, now: number) {
+  const local = new Map(snapshot.local.map((lot) => [`${lot.item_id}/${lot.lot_size}`, lot]));
   const index = new Map(
     snapshot.checks.map((row) => [`${row.item_id}/${row.lot_size}/${row.source}`, row]),
   );
-  return snapshot.local.map((lot) => {
-    const key = `${lot.item_id}/${lot.lot_size}/`;
-    const remote = index.get(`${key}astrub`);
-    const manual = index.get(`${key}manual`);
-    const status = assess({ seen_at: lot.seen_at, lot_price: lot.price }, remote, manual, now);
-    const age = now - Date.parse(lot.seen_at);
+  const keys = new Set(local.keys());
+  for (const row of snapshot.checks) {
+    if (row.source === "astrub" && row.price) keys.add(`${row.item_id}/${row.lot_size}`);
+  }
+  function valid(stamp: string | null | undefined) {
+    const age = now - Date.parse(stamp ?? "");
+    return age >= 0 && age <= 7 * DAY;
+  }
+  return [...keys].map((key) => {
+    const scan = local.get(key);
+    const remote = index.get(`${key}/astrub`);
+    const manual = index.get(`${key}/manual`);
+    const scanned = Date.parse(scan?.seen_at ?? "");
+    const recorded = Date.parse(remote?.recorded_at ?? "");
+    const useRemote =
+      !scan ||
+      (remote?.price && valid(remote.recorded_at) && (!valid(scan.seen_at) || recorded > scanned));
+    const source = useRemote ? "Astrub" : "HDV";
+    const seen_at = useRemote ? (remote?.recorded_at ?? "") : (scan?.seen_at ?? "");
+    const price = (useRemote ? remote?.price : scan?.price) ?? 0;
+    const age = now - Date.parse(seen_at);
     const usable =
-      age >= 0 &&
-      age < 21600000 &&
-      lot.price > 0 &&
-      (!manual || Date.parse(manual.recorded_at ?? "") < Date.parse(lot.seen_at));
-    return { ...lot, status, usable, manual, remote };
+      valid(seen_at) &&
+      Number.isSafeInteger(price) &&
+      price > 0 &&
+      (!manual || Date.parse(manual.recorded_at ?? "") < Date.parse(seen_at));
+    const status = scan
+      ? assess({ seen_at: scan.seen_at, lot_price: scan.price }, remote, manual, now)
+      : "Unverified";
+    return {
+      item_id: scan?.item_id ?? remote?.item_id ?? 0,
+      lot_size: scan?.lot_size ?? remote?.lot_size ?? 0,
+      seen_at,
+      price,
+      scan,
+      remote,
+      manual,
+      source,
+      age,
+      usable,
+      status,
+    };
   });
 }
 export type Offer = ReturnType<typeof evidence>[number];
@@ -165,22 +198,36 @@ export function calculate(
   recipes: Recipe[],
   profile: Profile,
   budget: number,
-  includeLocal: boolean,
+  includeUnverified: boolean,
 ) {
   const byItem = new Map<number, Offer[]>();
   for (const row of offers) {
-    if (!row.usable || (!includeLocal && row.status !== "Verified")) continue;
+    if (!row.usable || (!includeUnverified && row.status !== "Verified")) continue;
     const group = byItem.get(row.item_id) ?? [];
     group.push(row);
     byItem.set(row.item_id, group);
   }
   const crafts: Deal[] = [],
     splits: Deal[] = [];
+  const stats = {
+    items: byItem.size,
+    lots: [...byItem.values()].reduce((sum, group) => sum + group.length, 0),
+    crafts: { incomplete: 0, overBudget: 0, unprofitable: 0 },
+    splits: { incomplete: 0, overBudget: 0, unprofitable: 0 },
+  };
   const missing = new Map<number, number>();
   function add(basket: Basket, sale: Offer, listings: number, recipe?: Recipe) {
     const fee = Math.floor(sale.price / 50) * listings;
     const profit = sale.price * listings - fee - basket.cost;
-    if (profit <= 0 || basket.cost + fee > budget || !Number.isSafeInteger(profit)) return;
+    const counts = recipe ? stats.crafts : stats.splits;
+    if (profit <= 0 || !Number.isSafeInteger(profit)) {
+      counts.unprofitable++;
+      return;
+    }
+    if (basket.cost + fee > budget) {
+      counts.overBudget++;
+      return;
+    }
     const verified =
       sale.status === "Verified" && basket.buys.every((b) => b.offer.status === "Verified");
     const deal = { ...basket, sale, listings, fee, profit, verified, roi: profit / basket.cost };
@@ -188,6 +235,7 @@ export function calculate(
     else splits.push(deal);
   }
   for (const group of byItem.values()) {
+    if (group.length < 2) stats.splits.incomplete++;
     for (const offer of group)
       for (const sale of group) {
         if (sale.lot_size < offer.lot_size)
@@ -212,10 +260,13 @@ export function calculate(
       } else absent.add(id);
     }
     if (!absent.size && sale) add(basket, sale, 1, recipe);
+    if (absent.size) stats.crafts.incomplete++;
     for (const id of absent) missing.set(id, (missing.get(id) ?? 0) + 1);
   }
-  const rank = (a: Deal, b: Deal) => b.profit - a.profit || b.roi - a.roi;
+  const rank = (a: Deal, b: Deal) =>
+    Number(b.verified) - Number(a.verified) || b.profit - a.profit || b.roi - a.roi;
   return {
+    stats,
     crafts: crafts.sort(rank),
     splits: splits.sort(rank),
     missing: [...missing].sort((a, b) => b[1] - a[1]),

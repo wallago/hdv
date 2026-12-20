@@ -1,5 +1,3 @@
-import type { Choice } from "./components/Settings";
-
 export const professions = [
   "Alchimiste",
   "Bijoutier",
@@ -54,7 +52,6 @@ export function readProfile(value: unknown): Profile {
   };
 }
 
-export function availableBudget({ budget, profile }: Choice): number {
-  if (profile.wallet === null) return budget;
-  return Math.min(budget, Math.max(0, profile.wallet - profile.reserve));
+export function availableBudget(profile: Profile): number {
+  return Math.max(0, (profile.wallet ?? 0) - profile.reserve);
 }

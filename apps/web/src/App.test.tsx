@@ -47,17 +47,21 @@ test("sign-in, current listings and sign-out", async () => {
   fireEvent.click(screen.getByText("Sign out"));
   expect(await screen.findByLabelText("Email")).toBeTruthy();
 });
-test("unverified splits require opt-in and queue a check", async () => {
+test("wallet replaces legacy budget and verified-only mode filters estimates", async () => {
+  localStorage.setItem(
+    "hdv.choice",
+    JSON.stringify({ profile: { wallet: 500000, reserve: 100000 }, budget: 1 }),
+  );
   const api = fake();
   render(<App backend={api} names={names} />);
   fireEvent.click(await screen.findByText("Verify"));
   fireEvent.click((await screen.findAllByText("Check Astrub"))[0] as HTMLElement);
   expect(await screen.findByText(/Queued/)).toBeTruthy();
   expect(api.requestCheck).toHaveBeenCalledWith(1);
-  expect(screen.queryByText("+480 K")).toBeNull();
-  fireEvent.click(screen.getByLabelText(/Include unverified/));
+  expect(screen.getByText(/400 000 K/)).toBeTruthy();
+  expect(screen.queryByLabelText("Kamas to invest")).toBeNull();
   expect(await screen.findByText("+480 K")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Kamas to invest"), { target: { value: "0" } });
+  fireEvent.click(screen.getByLabelText(/Verified prices only/));
   expect(screen.queryByText("+480 K")).toBeNull();
 });
 test("loads recipes for saved profession, respects wallet reserve and persists levels", async () => {
@@ -88,7 +92,7 @@ test("loads recipes for saved profession, respects wallet reserve and persists l
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   }
   fireEvent.click(screen.getByText("Save profile"));
-  fireEvent.click(screen.getByLabelText(/Include unverified/));
+
   expect(await screen.findByText("Test sword")).toBeTruthy();
   expect(screen.getByText("+1 170 K")).toBeTruthy();
   expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("jobId=11"), expect.anything());
@@ -98,4 +102,30 @@ test("loads recipes for saved profession, respects wallet reserve and persists l
   expect((screen.getByLabelText("Character level") as HTMLInputElement).value).toBe("85");
   expect((screen.getByLabelText("Forgeron") as HTMLInputElement).value).toBe("7");
   expect(screen.getByText(/450 000 K/)).toBeTruthy();
+});
+
+test("Astrub-only estimates identify older prices and explain filtered results", async () => {
+  localStorage.setItem(
+    "hdv.choice",
+    JSON.stringify({ profile: { wallet: 500000, reserve: 100000 } }),
+  );
+  const api = fake();
+  const recorded_at = new Date(Date.now() - 2 * 86400000).toISOString();
+  api.snapshot = async () => ({
+    local: [],
+    checks: [1, 10].map((lot_size) => ({
+      source: "astrub",
+      item_id: 747,
+      lot_size,
+      price: lot_size === 1 ? 536 : 4495,
+      recorded_at,
+    })),
+  });
+  render(<App backend={api} names={names} />);
+  fireEvent.click(await screen.findByText("Split lots"));
+  expect(await screen.findByText(/1–7 days old/)).toBeTruthy();
+  expect(screen.getByText(/Sale · Astrub · 2d old/)).toBeTruthy();
+  expect(screen.getByText("+765 K")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText(/Verified prices only/));
+  expect(await screen.findByText(/No usable prices/)).toBeTruthy();
 });
