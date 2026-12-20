@@ -195,6 +195,8 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
             "item detail unverified"
         } else if item.chart_visited {
             "chart visited"
+        } else if item.chart_button.is_some() {
+            "chart skipped (did not open)"
         } else {
             "no chart detected"
         };
@@ -281,44 +283,47 @@ async fn visit_item(
         .await
         .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut retried = false;
-    let chart_pixels = loop {
+    let mut detail_seen = false;
+    for attempt in 0..2 {
+        if attempt == 1 {
+            // The first capture can still show the previous item's shorter price.
+            *price_row = None;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
-        match scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
-            .await
-        {
-            Ok(scan::items::ChartButton::Confirmed(button)) => {
-                item.chart_button = button;
-                break current.dimensions();
-            }
-            Ok(scan::items::ChartButton::Unconfirmed) => {
-                if retried {
-                    tracing::warn!(item = %item.name, "Item detail unverified");
-                    return Ok(false);
-                }
-                retried = true;
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(error) => return Err(error),
-        }
-    };
-
-    if let Some(point) = item.chart_button {
-        visit_item_chart(
+        let button =
+            scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
+                .await?;
+        let scan::items::ChartButton::Confirmed(point) = button else {
+            continue;
+        };
+        detail_seen = true;
+        let Some(point) = point else {
+            continue;
+        };
+        item.chart_button = Some(point);
+        if visit_item_chart(
             interface,
             panel,
             point,
-            chart_pixels,
+            current.dimensions(),
             chart_cache,
             chart_output,
-            &item.name,
         )
-        .await?;
-        item.chart_visited = true;
+        .await?
+        {
+            item.chart_visited = true;
+            return Ok(true);
+        }
+        *price_row = None;
+        if attempt == 0 {
+            tracing::info!(item = %item.name, "Chart did not open. Rechecking the price row with OCR");
+        }
     }
-    Ok(true)
+    tracing::warn!(item = %item.name, "Chart unavailable after fresh OCR. Continuing scan");
+    Ok(detail_seen)
 }
 
 /// Visits one chart and confirms HDV is visible again before the next item.
@@ -329,8 +334,7 @@ async fn visit_item_chart(
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
-    item_name: &str,
-) -> Result<()> {
+) -> Result<bool> {
     click_chart_target(interface.game, point, pixels).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let args = interface.args;
@@ -352,28 +356,23 @@ async fn visit_item_chart(
         let close_target = loop {
             let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
             let chart = scan::hdv::Screenshot::decode(&png)?;
-            match scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache)
-                .await
+            if let Some(close) =
+                scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache)
+                    .await?
             {
-                Ok(close) => {
-                    break scan::pointer::Target {
-                        point: close,
-                        pixels: chart.dimensions(),
-                    };
-                }
-                Err(Error::Ocr(message))
-                    if message == "could not confirm the Cours du marché window" =>
-                {
-                    if retried {
-                        return Err(Error::Ocr(format!(
-                            "{message} for '{item_name}' after clicking {point:?}"
-                        )));
-                    }
-                    retried = true;
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                Err(error) => return Err(error),
+                break scan::pointer::Target {
+                    point: close,
+                    pixels: chart.dimensions(),
+                };
             }
+            if retried {
+                // Only recover while the original HDV remains visible and focused.
+                interface.game.check()?;
+                panel.observe(&chart)?;
+                return Ok(false);
+            }
+            retried = true;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         };
         if let (Some(saved), Some(output)) = (chart_cache.as_mut(), chart_output) {
             let _ = saved.remember_header(&args.capture_tool, output).await;
@@ -386,7 +385,7 @@ async fn visit_item_chart(
     if let Some(saved) = chart_cache.as_ref()
         && matches!(saved.header_disappeared(&args.capture_tool).await, Ok(true))
     {
-        return Ok(());
+        return Ok(true);
     }
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let live_hdv = scan::hdv::Screenshot::decode(&png)?;
@@ -398,7 +397,7 @@ async fn visit_item_chart(
         ));
     }
     panel.observe(&live_hdv)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Sends one click to a confirmed chart control.
