@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.8 - 2026-12-20
+
+### 🚀 Features
+
+- Sync completed scans in Rust and rank crafts and lot splits by current prices  by @wallago in [#46](https://github.com/wallago/hdv/pull/46)
+- *(web)* Pull to refresh with monitor's spinner, drop the refresh button  by @wallago in [#45](https://github.com/wallago/hdv/pull/45)
+
+### 🐛 Bug Fixes
+
+- *(scanner)* Focus nested Dofus and detect warm gray HDV panels  by @wallago in [#48](https://github.com/wallago/hdv/pull/48)
+- *(nix)* Pin the deals app's new pnpm dependency hash  by @wallago in [#47](https://github.com/wallago/hdv/pull/47)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.7...v0.1.8
+
 ## 0.1.7 - 2026-12-15
 
 ### 🚀 Features
