@@ -41,7 +41,7 @@ pub struct Args {
     /// Left-click two distinct visible items once each and stop before charts.
     #[arg(long, requires = "scan_items", conflicts_with_all = ["top", "check_categories"])]
     pub probe_item: bool,
-    /// Position and verify the Xwayland cursor, then click with wlrctl.
+    /// Correct Wayland movement using Xwayland cursor readings, then click with wlrctl.
     #[arg(long, requires = "scan_items", conflicts_with_all = ["x11_click", "check_categories"])]
     pub x11_move: bool,
     /// Use xdotool for item clicks inside rootful Xwayland instead of wlrctl.

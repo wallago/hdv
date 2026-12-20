@@ -17,10 +17,12 @@ inside the sidebar.
 The scanner targets the center of the row, waits 350 ms, checks focus and runs
 `wlrctl pointer click left` once. Use `-vv` to see the command and exit status.
 For fullscreen rootful Xwayland at the capture resolution, use `--x11-move`
-to correct the cursor with xdotool and click with wlrctl. Alternatively,
-`--x11-click` uses xdotool for both correction and button events.
-The scanner moves the X cursor directly after the Wayland move and checks its
-position before clicking. A size or position mismatch cancels the click.
+to move through Wayland and click with wlrctl. For item rows, xdotool only
+reads the X display dimensions and cursor. When the measured position matches
+Niri's scaled-down coordinates, the scanner retries the Wayland move once
+using logical dimensions. It cancels the click if the cursor is more than
+two pixels off. The separate `--x11-click` option still uses xdotool for both
+movement and button events and requires an exact match.
 
 To test two rows, run `hdv-scan --output auto --scan-item --probe-item -vv`.
 Keep the mouse still. The probe clicks two distinct visible items.

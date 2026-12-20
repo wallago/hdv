@@ -80,6 +80,11 @@ pub(crate) async fn output_geometry(niri: &str, name: &str) -> Result<OutputInfo
 }
 
 impl OutputInfo {
+    /// Output-local dimensions in the compositor's coordinate space.
+    pub(crate) fn logical_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Converts a screenshot rectangle to an enclosing logical capture region.
     pub(crate) fn region_geometry(&self, rect: Rect, pixels: (u32, u32)) -> Option<String> {
         let (width, height) = pixels;

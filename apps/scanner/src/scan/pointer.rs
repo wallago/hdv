@@ -74,20 +74,79 @@ pub(crate) enum ItemInput {
     XClick,
 }
 
+/// Allow fractional scaling to round the physical cursor by a pixel or two.
+fn near(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2
+}
+
+/// Retry with logical extents only when X reports the expected scaled-down point.
+/// An arbitrary offset or a point outside the logical desktop is unsafe to correct.
+fn needs_scale_retry(target: Target, logical: (u32, u32), actual: (u32, u32)) -> Result<bool> {
+    if near(target.point, actual) {
+        return Ok(false);
+    }
+    let (x, y) = target.point;
+    let (w, h) = target.pixels;
+    let (lw, lh) = logical;
+    if x < lw && y < lh && lw < w && lh < h {
+        let scale = |p, size, extent| {
+            u32::try_from(u64::from(p) * u64::from(size) / u64::from(extent)).unwrap_or_default()
+        };
+        if near((scale(x, lw, w), scale(y, lh, h)), actual) {
+            return Ok(true);
+        }
+    }
+    Err(Error::Input(format!(
+        "Observed X cursor {actual:?} does not match target {target:?} or logical scaling {logical:?}. Click cancelled"
+    )))
+}
+
+/// Read only after Xwayland has had time to process the compositor motion.
+fn read_cursor(number: u32) -> Result<(u32, u32)> {
+    thread::sleep(Duration::from_millis(80));
+    cursor_position(&x_query(number, &["getmouselocation", "--shell"])?)
+        .ok_or_else(|| Error::Input("Could not read Xwayland cursor".into()))
+}
+
 /// Place the pointer on the selected row before the probe checks its contents.
-pub(crate) fn hover_item(game: &Game, target: Target, input: ItemInput, probe: bool) -> Result<()> {
+pub(crate) fn hover_item(
+    game: &Game,
+    target: Target,
+    input: ItemInput,
+    probe: bool,
+    logical: (u32, u32),
+) -> Result<()> {
     let display = item_display(game.x_display, input != ItemInput::Wayland)?;
     move_pointer(game, target, Action::Move)?;
     if let Some(number) = display {
         let geometry = x_query(number, &["getdisplaygeometry"])?;
         check_geometry(&geometry, target.pixels)?;
-        if probe {
-            let before = x_query(number, &["getmouselocation", "--shell"])?;
-            tracing::info!(requested = ?target.point, actual = ?cursor_position(&before), "Xwayland cursor after Wayland move");
+        let actual = read_cursor(number)?;
+        tracing::info!(requested = ?target.point, ?actual, ?logical, "Xwayland cursor after Wayland move");
+        if input == ItemInput::XMove {
+            if needs_scale_retry(target, logical, actual)? {
+                move_pointer(
+                    game,
+                    Target {
+                        pixels: logical,
+                        ..target
+                    },
+                    Action::Move,
+                )?;
+                let corrected = read_cursor(number)?;
+                tracing::info!(requested = ?target.point, ?corrected, "Cursor after Wayland scale correction");
+                if !near(target.point, corrected) {
+                    return Err(Error::Input(format!(
+                        "Wayland correction missed {:?} at {corrected:?}. Click cancelled",
+                        target.point
+                    )));
+                }
+            }
+        } else {
+            game.check()?;
+            let (x, y) = target.point;
+            x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
         }
-        game.check()?;
-        let (x, y) = target.point;
-        x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
     }
     let settle_ms = if probe { 5000 } else { 350 };
     tracing::info!(point = ?target.point, ?input, settle_ms, "Waiting before one item left-click");
@@ -135,7 +194,12 @@ pub(crate) fn click_item(game: &Game, target: Target, input: ItemInput, probe: b
         let observation = x_query(number, &["getmouselocation", "--shell"]);
         let actual = observation.as_deref().ok().and_then(cursor_position);
         tracing::info!(requested = ?target.point, ?actual, number, "Xwayland cursor before click");
-        if display.is_some() && actual != Some(target.point) {
+        let verified = match input {
+            ItemInput::XMove => actual.is_some_and(|point| near(target.point, point)),
+            ItemInput::XClick => actual == Some(target.point),
+            ItemInput::Wayland => true,
+        };
+        if !verified {
             return Err(Error::Input(format!(
                 "Xwayland cursor {actual:?} missed {:?}. Click cancelled",
                 target.point
@@ -357,6 +421,24 @@ fn wayland_error(error: impl Display) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrects_fractional_scale_only_when_observed() -> Result<()> {
+        let logical = (1600, 900);
+        let mut target = Target {
+            point: (1084, 317),
+            pixels: (1920, 1080),
+        };
+        assert!(needs_scale_retry(target, logical, (903, 264))?);
+        assert!(!needs_scale_retry(target, logical, target.point)?);
+        target.point = (1084, 392);
+        assert!(!needs_scale_retry(target, logical, (1083, 391))?);
+        assert!(needs_scale_retry(target, logical, (903, 326))?);
+        assert!(needs_scale_retry(target, logical, (700, 300)).is_err());
+        target.point = (1700, 392);
+        assert!(needs_scale_retry(target, logical, (1416, 326)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reads_x_cursor_without_confusing_window_or_screen() {

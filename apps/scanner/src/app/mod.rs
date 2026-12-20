@@ -438,9 +438,18 @@ async fn visit_item(
     } else {
         scan::pointer::ItemInput::Wayland
     };
-    tokio::task::spawn_blocking(move || scan::pointer::hover_item(&output, target, input, probe))
-        .await
-        .map_err(|error| Error::Input(format!("Item hover failed: {error}")))??;
+    let logical = if args.x11_move {
+        scan::capture::output_geometry(&args.niri_tool, interface.output)
+            .await?
+            .logical_size()
+    } else {
+        pixels
+    };
+    tokio::task::spawn_blocking(move || {
+        scan::pointer::hover_item(&output, target, input, probe, logical)
+    })
+    .await
+    .map_err(|error| Error::Input(format!("Item hover failed: {error}")))??;
     let before = if probe {
         Some(check_probe_target(interface, panel, item, target).await?)
     } else {
