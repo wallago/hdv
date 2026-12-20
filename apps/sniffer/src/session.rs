@@ -57,6 +57,9 @@ pub(crate) async fn run(args: &Args, options: Options, config: &SupabaseConfig) 
         .scan_output
         .as_deref()
         .ok_or_else(|| Error::Config("Missing output".into()))?;
+    if options.read.is_some() {
+        return Err(Error::Config("Sessions require live capture".into()));
+    }
     let batch = collect(options, output, args.window_id).await?;
     tokio::task::spawn_blocking(move || sync(&client, &batch)).await?
 }
@@ -164,7 +167,92 @@ fn differences(batch: &Batch, remote: &BTreeMap<u64, Value>) -> Vec<Value> {
     changes
 }
 
-/// Persist the finished batch before any network call. Keep differences for review only.
+/// Translate a saved lot total into a market-view observation. Never replay old scans.
+fn observation(change: &Value, device: &str, event: &str, now: i64) -> Result<Value> {
+    let at = change["observed_ms"].as_i64().unwrap_or_default();
+    if at <= 0 || !(0..3_600_000).contains(&now.saturating_sub(at)) {
+        return Err(Error::Config("Observation outside the last hour".into()));
+    }
+    Ok(json!({
+        "server_id": 3, "item_id": change["item_id"], "quantity": change["lot_size"],
+        "price": change["price"], "captured_at": at / 1000, "source": "companion_market_view",
+        "transaction_confirmed": true, "device_id": device, "event_id": event
+    }))
+}
+
+/// Verify totals only against the fresh response for this item.
+fn matches_lot(rows: &Value, change: &Value) -> bool {
+    rows.as_array().is_some_and(|lots| {
+        lots.iter()
+            .any(|row| row["lot_size"] == change["lot_size"] && row["price"] == change["price"])
+    })
+}
+
+/// Publish consecutive changes for one item together, then refresh its Supabase cache.
+fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
+    let mut verified = 0;
+    let mut submitted = 0;
+    for group in changes.chunk_by(|a, b| a["item_id"] == b["item_id"]) {
+        let item = group[0]["item_id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Error::Config("Missing item ID".into()))?;
+        let mut accepted = Vec::new();
+        let mut failure = None;
+        for change in group {
+            let event = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| Error::Config(e.to_string()))?;
+            let Ok(body) = observation(
+                change,
+                device,
+                event.trim(),
+                i64::try_from(now.as_millis()).unwrap_or_default(),
+            ) else {
+                eprintln!("Skipping stale or invalid Astrub observation for {item}");
+                continue;
+            };
+            if let Err(error) = client.publish(&body) {
+                failure = Some(format!(
+                    "Astrub item {item} x{} failed: {error}",
+                    change["lot_size"]
+                ));
+                break;
+            }
+            accepted.push(change);
+            submitted += 1;
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if !accepted.is_empty() {
+            let rows = check(client, item)?;
+            for change in accepted {
+                if matches_lot(&rows, change) {
+                    verified += 1;
+                } else {
+                    eprintln!(
+                        "Astrub {item} x{} unverified after publication",
+                        change["lot_size"]
+                    );
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if let Some(error) = failure {
+            return Err(Error::Config(error));
+        }
+    }
+    eprintln!(
+        "Astrub verified {verified}/{submitted} submitted lots ({} differences)",
+        changes.len()
+    );
+    if verified != changes.len() {
+        return Err(Error::Config("Incomplete Astrub verification".into()));
+    }
+    Ok(())
+}
+
+/// Persist the finished batch before any network call.
 fn sync(client: &Client, batch: &Batch) -> Result<()> {
     let dir = dirs::data_dir()
         .ok_or_else(|| Error::Config("Missing data directory".into()))?
@@ -187,6 +275,7 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
         path.display()
     );
     client.send(batch).map_err(Error::Config)?;
+    eprintln!("Supabase accepted the scan");
     let mut remote = BTreeMap::new();
     let mut failed = 0;
     let requested = client
@@ -231,20 +320,38 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
         serde_json::to_vec_pretty(&changes).map_err(std::io::Error::other)?,
     )?;
     eprintln!(
-        "{} differing lots for review in {}",
+        "{} differing lots saved in {}",
         changes.len(),
         review.display()
     );
     if failed > 0 {
         return Err(Error::Config("Incomplete Astrub read-back".into()));
     }
-    Ok(())
+    let Ok(device) = std::env::var("HDV_ASTRUB_DRACONIROS_ID") else {
+        eprintln!("Astrub read-only. Set HDV_ASTRUB_DRACONIROS_ID to enable publishing.");
+        return Ok(());
+    };
+    publish(client, &changes, device.trim())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::upload::Lot;
+
+    #[test]
+    fn market_view_preserves_total_and_checks_each_quantity() -> Result<()> {
+        let change = json!({"item_id":13919,"lot_size":10,"price":7889,"observed_ms":1_234_567});
+        let body = observation(&change, "device", "event", 1_235_000)?;
+        assert_eq!(body["price"], 7889);
+        assert_eq!(body["quantity"], 10);
+        assert_eq!(body["captured_at"], 1234);
+        assert_eq!(body["server_id"], 3);
+        assert!(observation(&change, "device", "event", 1_234_567 + 3_600_000).is_err());
+        assert!(!matches_lot(&json!([{"lot_size":1,"price":7889}]), &change));
+        assert!(matches_lot(&json!([{"lot_size":10,"price":7889}]), &change));
+        Ok(())
+    }
 
     #[test]
     fn only_final_changed_totals_are_reported() -> Result<()> {

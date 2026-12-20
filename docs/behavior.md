@@ -1,8 +1,8 @@
 # HDV on Draconiros
 
 Linux collects market prices. The phone compares crafts and split lots using
-your budget and professions. The app never places orders or publishes prices
-to Astrub. Profit assumes every listing sells at the displayed price.
+your budget and professions. The app never places orders. Linux can publish
+scanned prices to Astrub. Profit assumes every listing sells at the displayed price.
 
 ## One-time setup
 
@@ -37,7 +37,10 @@ flowchart TD
     D -->|No| E["Stop without syncing"]
     D -->|Yes| F["Save locally and upload to Supabase"]
     F --> G["Read Astrub prices and cache results"]
-    G --> H["Refresh the phone to compare listings"]
+    G --> I{"Draconiros publishing enabled and reads successful?"}
+    I -->|Yes| J["Submit changed lots, read back and cache"]
+    I -->|No| H["Refresh the phone to compare listings"]
+    J --> H
 ```
 
 ## What happens during a scan
@@ -58,6 +61,30 @@ flowchart TD
    then the remaining scanned items. It waits one second between requests
    and stops after three failures. The phone reads the cached results from
    Supabase. A refresh during this step may show partial results.
+
+6. **Publish on Draconiros when enabled.** After all reads succeed, the
+   sniffer submits changed or missing positive totals from this live scan
+   to Astrub, one request per lot. It checks each item's current prices again
+   and caches them in Supabase. A match confirms what Astrub displays.
+   It can reflect your own submission. Manual entries and saved files are excluded.
+
+### Enable public price contributions
+
+Only use this on Draconiros. The sniffer assumes server 3 and cannot detect
+a server switch. Run once in Fish to generate a persistent anonymous installation ID.
+
+```fish
+set -Ux HDV_ASTRUB_DRACONIROS_ID (cat /proc/sys/kernel/random/uuid)
+```
+
+Use a new Zellij session or `hdv-session --direct` so the sniffer inherits the
+variable. Run `set -eU HDV_ASTRUB_DRACONIROS_ID` and restart the session to
+disable publishing. The NixOS launcher prefers the installed sniffer wrapper.
+Update it when deploying changes to the sniffer.
+
+The sniffer skips observations at least an hour old or dated in the future.
+A rejected submission stops further writes. Check the log and rescan for
+fresh prices. The changes file records differences before publication.
 
 If the focus check detects a different window or workspace, scanning stops.
 A cancelled, failed or empty scan skips sync. Return to the Zellij pane and
