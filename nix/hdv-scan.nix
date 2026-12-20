@@ -20,6 +20,7 @@ naersk'.buildPackage {
       pkgs.niri
       pkgs.tesseract
       pkgs.wlrctl
+      pkgs.xdotool
     ]}
   '';
 

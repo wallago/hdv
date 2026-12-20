@@ -295,7 +295,7 @@ pub(crate) struct CachedPanel {
     /// Item results pane, excluding the category sidebar.
     pub results: Rect,
     /// Scrollbar track, which stays fixed while its thumb moves.
-    track: Rect,
+    track: Option<Rect>,
     /// Crop used to confirm that the title is still in place.
     title_region: Rect,
     /// Bright-text mask from the first confirmed capture.
@@ -306,17 +306,32 @@ pub(crate) struct CachedPanel {
 
 impl CachedPanel {
     /// Locates the panel and saves the fixed geometry.
-    pub(crate) fn new(image: &Screenshot, title: TitleAnchor) -> Result<Self> {
+    pub(crate) fn new(image: &Screenshot, title: TitleAnchor, items: bool) -> Result<Self> {
         let panel = locate_panel(image, title)?;
-        let scrollbar = panel.scrollbar.ok_or_else(|| {
-            Error::Ocr("could not locate the HDV scrollbar at startup".to_string())
-        })?;
+        let track = panel.scrollbar.map(|bar| bar.track);
+        let (left, top) = if let Some(rail) = track {
+            (rail.right.max(panel.category_region.right), rail.top)
+        } else if items {
+            // The first category label may be below the first item. Start above the cards.
+            let unit = title.bottom - title.top;
+            let top = title.bottom.saturating_add(2 * unit);
+            // Leave room for the narrow gutter between the sidebar and item cards.
+            tracing::info!("Using panel edges for item scan without a category scrollbar");
+            (
+                panel.category_region.right.saturating_add(unit.div_ceil(2)),
+                top,
+            )
+        } else {
+            return Err(Error::Ocr(
+                "could not locate the HDV scrollbar at startup".into(),
+            ));
+        };
         let title_region = image
             .title_region(title)
             .ok_or_else(|| Error::Ocr("could not crop the confirmed HDV title".to_string()))?;
         let results = Rect {
-            left: scrollbar.track.right.max(panel.category_region.right),
-            top: scrollbar.track.top,
+            left,
+            top,
             right: panel.bounds.right,
             bottom: panel.category_region.bottom,
         };
@@ -326,11 +341,11 @@ impl CachedPanel {
         Ok(Self {
             title,
             region: Rect {
-                top: scrollbar.track.top,
+                top,
                 ..panel.category_region
             },
             results,
-            track: scrollbar.track,
+            track,
             title_region,
             title_pixels: image.masked_title_crop(title_region)?,
             dimensions: image.dimensions(),
@@ -353,13 +368,16 @@ impl CachedPanel {
             ));
         }
 
+        let Some(track) = self.track else {
+            return Ok(None);
+        };
         let unit = self.title.bottom - self.title.top;
         let reference = self
             .region
             .right
             .checked_sub(unit)
             .ok_or_else(|| Error::Ocr("invalid saved HDV sidebar bounds".to_string()))?;
-        Ok(read_scrollbar_thumb(image, self.track, reference, unit))
+        Ok(read_scrollbar_thumb(image, track, reference, unit))
     }
 }
 
@@ -375,6 +393,22 @@ pub(crate) struct Screenshot {
 }
 
 impl Screenshot {
+    /// Build a small synthetic image for pixel-based detector tests.
+    #[cfg(test)]
+    pub(crate) fn fixture(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Self {
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push(pixel(x, y));
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     /// Decodes a PNG capture, expanding palette and low-bit-depth images.
     pub(crate) fn decode(png: &[u8]) -> Result<Self> {
         let mut decoder = png::Decoder::new(Cursor::new(png));
@@ -526,7 +560,8 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
         .collect();
     samples.sort_unstable();
     let fill = samples[samples.len() / 2];
-    let matches_fill = |x, y| color_distance(image.pixel(x, y), fill) <= 6;
+    // Slight shading across the sidebar can shift all three channels.
+    let matches_fill = |x, y| color_distance(image.pixel(x, y), fill) <= 15;
     let viewport_right = boundary(
         (sample_x..left + 5 * inset).find(|&x| {
             (sample_y - unit..sample_end)
@@ -536,8 +571,8 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
         }),
         "sidebar right edge",
     )?;
-    if viewport_right < left + 2 * inset || fill[2] < fill[0].saturating_add(12) {
-        tracing::debug!(
+    if viewport_right < left + 2 * inset || !panel_color(fill) {
+        tracing::warn!(
             viewport_right,
             left,
             ?fill,
@@ -558,7 +593,7 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
         "sidebar background span",
     )?;
     if viewport_top > sample_y || fill_end <= sample_y {
-        tracing::debug!(
+        tracing::warn!(
             viewport_top,
             fill_end,
             sample_y,
@@ -566,6 +601,7 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
         );
         return None;
     }
+    // The last partially visible label can obscure pixels just above the divider.
     let viewport_bottom = boundary(
         (sample_y + 3 * unit..image.height).find(|&y| {
             let divider_probes = (1..8)
@@ -573,7 +609,8 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
                     let x = left + column * sidebar_step;
                     let before = image.pixel(x, y - 1);
                     let divider = image.pixel(x, y);
-                    matches_fill(x, y - 1) && divider[0].saturating_sub(before[0]) >= 10
+                    divider[0].saturating_sub(before[0]) >= 10
+                        && (1..=3).any(|dy| matches_fill(x, y - dy))
                 })
                 .count();
             divider_probes >= 5
@@ -647,7 +684,7 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
 /// Logs the specific boundary that could not be located.
 fn boundary<T>(result: Option<T>, name: &str) -> Option<T> {
     if result.is_none() {
-        tracing::debug!(boundary = name, "HDV boundary not found");
+        tracing::warn!(boundary = name, "HDV boundary not found");
     }
     result
 }
@@ -662,7 +699,7 @@ fn find_scrollbar(image: &Screenshot, region: Rect, seam: u32, unit: u32) -> Opt
         longest_run(seam..region.bottom, (unit / 2).max(1), |y| {
             let rail = image.pixel(x, y);
             let sidebar = image.pixel(reference, y);
-            rail[0] >= sidebar[0].saturating_add(7) && rail[2] >= rail[0].saturating_add(12)
+            rail[0] >= sidebar[0].saturating_add(7) && panel_color(rail)
         })
     };
     let minimum_track_height = (region.bottom - seam) * 2 / 3;
@@ -764,6 +801,11 @@ fn longest_run(
     best
 }
 
+/// Accept blue HDV surfaces and the low-saturation warm gray theme.
+fn panel_color([red, green, blue]: [u8; 3]) -> bool {
+    blue >= red.saturating_add(12) || red.max(green).max(blue) - red.min(green).min(blue) <= 18
+}
+
 /// Finds the widest title-bar seam crossing the OCR title center.
 pub(crate) fn title_seam(
     image: &Screenshot,
@@ -776,7 +818,7 @@ pub(crate) fn title_seam(
             let on_seam = |x| {
                 let above = image.pixel(x, y.saturating_sub(2));
                 let below = image.pixel(x, y);
-                above[0].saturating_sub(below[0]) >= 22 && below[2] >= below[0].saturating_add(12)
+                above[0].saturating_sub(below[0]) >= 22 && panel_color(below)
             };
             let step = (unit / 4).clamp(1, 4);
             let edge = |columns: &mut dyn Iterator<Item = u32>| {
@@ -1003,6 +1045,68 @@ mod tests {
                 bottom: 180
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn locates_warm_gray_panel_with_text_above_footer() -> Result<()> {
+        let mut image = Screenshot {
+            width: 240,
+            height: 220,
+            pixels: vec![[180, 160, 100]; 240 * 220],
+        };
+        for y in 20..200 {
+            for x in 20..220 {
+                image.pixels[y * 240 + x] = match y {
+                    20..36 => [145, 86, 148],
+                    36..50 => [43, 36, 36],
+                    179 if x < 45 => [67, 62, 64],
+                    50..180 if x < 60 => [59, 52, 55],
+                    50..180 if x < 82 => [61, 56, 55],
+                    50..95 if x < 86 => [151, 139, 144],
+                    95..180 if x < 86 => [70, 68, 67],
+                    50..180 => [35, 29, 29],
+                    180 => [88, 83, 82],
+                    _ => [56, 51, 50],
+                };
+            }
+        }
+        let title = Rect {
+            left: 100,
+            top: 24,
+            right: 140,
+            bottom: 34,
+        };
+        let panel = CachedPanel::new(&image, title, false)?;
+        assert_eq!(
+            panel.results,
+            Rect {
+                left: 86,
+                top: 50,
+                right: 219,
+                bottom: 180
+            }
+        );
+        assert_eq!(panel.track.map(|track| track.left), Some(82));
+        for y in 50..180 {
+            image.pixels[y * 240 + 82..y * 240 + 86].fill([35, 29, 29]);
+        }
+        assert!(CachedPanel::new(&image, title, false).is_err());
+        let items = CachedPanel::new(&image, title, true)?;
+        assert!(items.track.is_none());
+        assert_eq!(items.results.left, 87);
+        assert_eq!(items.results.bottom, 180);
+        for y in 60..145 {
+            let color = match y {
+                60..100 => [74, 62, 74],
+                105..145 => [58, 61, 88],
+                _ => [35, 29, 29],
+            };
+            image.pixels[y * 240 + 90..y * 240 + 215].fill(color);
+        }
+        let rows = crate::scan::items::card_rows(&image, items.results, 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].top, rows[1].top), (60, 105));
         Ok(())
     }
 

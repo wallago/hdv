@@ -5,7 +5,6 @@ use std::{collections::HashSet, time::Duration};
 use crate::{args::Args, prelude::*, scan};
 
 /// Runs Niri discovery or scans the live HDV categories on a named output.
-#[allow(clippy::print_stdout)]
 pub(crate) async fn run(args: &Args) -> Result<()> {
     if args.list_outputs {
         return scan::capture::list_outputs(&args.niri_tool).await;
@@ -14,12 +13,27 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
         return scan::capture::list_windows(&args.niri_tool).await;
     }
 
-    let output = args.output.as_deref().ok_or_else(|| {
-        Error::Input(
-            "use --output <NAME> with --scan-item or --check-categories, or use --list-outputs or --list-windows".to_string()
-        )
-    })?;
-    let game = scan::focus::activate(&args.niri_tool, output, args.window_id).await?;
+    if !args.scan_items && !args.check_categories {
+        return Err(Error::Input(
+            "Choose --scan-item or --check-categories".into(),
+        ));
+    }
+    let output = args.output.as_deref().unwrap_or("auto");
+    if std::env::var_os("HDV_SESSION").is_none() {
+        return scan_live(args, output).await;
+    }
+    let terminal = scan::focus::session_terminal(&args.niri_tool, output).await;
+    let result = scan_live(args, output).await;
+    if let Err(error) = scan::focus::restore(&args.niri_tool, output, terminal).await {
+        tracing::warn!(%error, "Could not return to the HDV terminal");
+    }
+    result
+}
+
+/// Run the scan after the selected game gains focus.
+#[allow(clippy::print_stdout)]
+async fn scan_live(args: &Args, output: &str) -> Result<()> {
+    let game = scan::focus::wait_for_game(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,
         output: &game.output,
@@ -45,7 +59,7 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Locate the results, activate the panel and optionally rewind it.
+/// Locate the results and optionally rewind the list.
 async fn prepare_results(
     interface: &LiveCategoryInterface<'_>,
 ) -> Result<(
@@ -57,21 +71,6 @@ async fn prepare_results(
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let mut image = scan::hdv::Screenshot::decode(&png)?;
     let panel = interface.locate_initial_panel(&image, &png).await?;
-    let title = panel.title;
-    let title_target = scan::pointer::Target {
-        point: (
-            u32::midpoint(title.left, title.right),
-            u32::midpoint(title.top, title.bottom),
-        ),
-        pixels: image.dimensions(),
-    };
-    let output = interface.game.clone();
-    tracing::debug!("Clicking the HDV title before opening the first item");
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, title_target, 250))
-        .await
-        .map_err(|error| Error::Input(format!("Wayland HDV title click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-
     let region = panel.results;
     let wheel_target = scan::pointer::Target {
         point: (
@@ -135,14 +134,10 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     let mut unverified = HashSet::new();
     let mut complete = false;
     let mut chart_cache = None;
-    let chart_output = match scan::capture::output_geometry(&args.niri_tool, interface.output).await
-    {
-        Ok(output) => Some(output),
-        Err(error) => {
-            tracing::debug!(%error, "Using full-output chart captures");
-            None
-        }
-    };
+    let mut price_row = None;
+    let chart_output = scan::capture::output_geometry(&args.niri_tool, interface.output)
+        .await
+        .ok();
     for _ in 0..10_000 {
         let page =
             scan::items::recognize(&image, region, unit, &args.ocr_tool, &args.language).await?;
@@ -159,17 +154,11 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
                 &panel,
                 &mut item,
                 image.dimensions(),
+                &mut price_row,
                 &mut chart_cache,
                 chart_output.as_ref(),
             )
             .await?;
-            tracing::debug!(
-                item = %item.name,
-                category = %item.category,
-                visit_key = ?key,
-                chart_visited = item.chart_visited,
-                "Finished item visit"
-            );
             if confirmed {
                 visited.insert(key);
             } else {
@@ -206,6 +195,8 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
             "item detail unverified"
         } else if item.chart_visited {
             "chart visited"
+        } else if item.chart_button.is_some() {
+            "chart skipped (did not open)"
         } else {
             "no chart detected"
         };
@@ -223,7 +214,6 @@ async fn advance_item_results(
     rewind: bool,
 ) -> Result<(scan::hdv::Screenshot, bool)> {
     let saved = scan::items::page_pixels(before, panel.results)?;
-    let direction = if rewind { "up" } else { "down" };
     for attempt in 1..=2 {
         let next = scroll_item_results(interface, panel, target, rewind).await?;
         let pixels = scan::items::page_pixels(&next, panel.results)?;
@@ -233,7 +223,6 @@ async fn advance_item_results(
             .filter(|&(&before, &after)| (before >= 160) != (after >= 160))
             .count();
         let moved = changed > (saved.len() / 500).max(1);
-        tracing::debug!(direction, attempt, changed, moved, "Checked item scroll");
         if moved || attempt == 2 {
             return Ok((next, moved));
         }
@@ -275,6 +264,7 @@ async fn visit_item(
     panel: &scan::hdv::CachedPanel,
     item: &mut scan::items::ItemRow,
     pixels: (u32, u32),
+    price_row: &mut Option<scan::items::PriceRow>,
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
@@ -282,92 +272,58 @@ async fn visit_item(
     let row = item.bounds;
     let target = scan::pointer::Target {
         point: (
-            row.left + (row.right - row.left) / 5,
+            u32::midpoint(row.left, row.right),
             u32::midpoint(row.top, row.bottom),
         ),
         pixels,
     };
     let output = interface.game.clone();
     tracing::info!("Open item: {}", item.name);
-    tracing::debug!(point = ?target.point, "Item click target");
-    let click_point = target.point;
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
+    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 350))
         .await
-        .map_err(|error| Error::Input(format!("Wayland item click failed: {error}")))??;
+        .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut retried = false;
-    let chart_pixels = loop {
+    let mut detail_seen = false;
+    for attempt in 0..2 {
+        if attempt == 1 {
+            // The first capture can still show the previous item's shorter price.
+            *price_row = None;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
-        match scan::items::chart_button(
-            &current,
-            panel.region,
-            panel.results,
-            panel.title,
-            &args.ocr_tool,
-            &args.language,
-        )
-        .await
-        {
-            Ok(scan::items::ChartButton::Confirmed(button)) => {
-                item.chart_button = button;
-                break current.dimensions();
-            }
-            Ok(scan::items::ChartButton::Unconfirmed { crop, text }) => {
-                if retried {
-                    log_unverified_item(&item.name, click_point, &crop, &text);
-                    return Ok(false);
-                }
-                retried = true;
-                tracing::debug!(item = %item.name, "Retrying item detail capture");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(error) => return Err(error),
-        }
-    };
-    if let Some(point) = item.chart_button {
-        visit_item_chart(
+        let button =
+            scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
+                .await?;
+        let scan::items::ChartButton::Confirmed(point) = button else {
+            continue;
+        };
+        detail_seen = true;
+        let Some(point) = point else {
+            continue;
+        };
+        item.chart_button = Some(point);
+        if visit_item_chart(
             interface,
             panel,
             point,
-            chart_pixels,
+            current.dimensions(),
             chart_cache,
             chart_output,
-            &item.name,
         )
-        .await?;
-        item.chart_visited = true;
-    }
-    Ok(true)
-}
-
-/// Saves the exact failed OCR crop and reports the unverified item.
-fn log_unverified_item(item: &str, point: (u32, u32), crop: &[u8], text: &str) {
-    use std::{fs::OpenOptions, io::Write as _, os::unix::fs::OpenOptionsExt as _};
-
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "hdv-scan-detail-{}-{timestamp}.pgm",
-        std::process::id()
-    ));
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .and_then(|mut file| file.write_all(crop))
-    {
-        Ok(()) => {
-            tracing::warn!(item, ?point, crop = %path.display(), ocr = ?text, "Item detail unverified");
+        .await?
+        {
+            item.chart_visited = true;
+            return Ok(true);
         }
-        Err(error) => {
-            tracing::warn!(item, ?point, ocr = ?text, %error, "Item detail unverified and crop could not be saved");
+        *price_row = None;
+        if attempt == 0 {
+            tracing::info!(item = %item.name, "Chart did not open. Rechecking the price row with OCR");
         }
     }
+    tracing::warn!(item = %item.name, "Chart unavailable after fresh OCR. Continuing scan");
+    Ok(detail_seen)
 }
 
 /// Visits one chart and confirms HDV is visible again before the next item.
@@ -378,24 +334,19 @@ async fn visit_item_chart(
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
-    item_name: &str,
-) -> Result<()> {
+) -> Result<bool> {
     click_chart_target(interface.game, point, pixels).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let args = interface.args;
     let regional_close = if let Some(saved) = chart_cache.as_ref() {
-        match saved.regional_close(&args.capture_tool).await {
-            Ok(close) => close,
-            Err(error) => {
-                tracing::debug!(%error, "Chart header capture failed");
-                None
-            }
-        }
+        saved
+            .regional_close(&args.capture_tool)
+            .await
+            .unwrap_or_default()
     } else {
         None
     };
     let close_target = if let Some(close) = regional_close {
-        tracing::debug!("Confirmed the chart from its header crop");
         scan::pointer::Target {
             point: close,
             pixels,
@@ -405,49 +356,36 @@ async fn visit_item_chart(
         let close_target = loop {
             let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
             let chart = scan::hdv::Screenshot::decode(&png)?;
-            match scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache)
-                .await
+            if let Some(close) =
+                scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache)
+                    .await?
             {
-                Ok(close) => {
-                    break scan::pointer::Target {
-                        point: close,
-                        pixels: chart.dimensions(),
-                    };
-                }
-                Err(Error::Ocr(message))
-                    if message == "could not confirm the Cours du marché window" =>
-                {
-                    if retried {
-                        return Err(Error::Ocr(format!(
-                            "{message} for '{item_name}' after clicking {point:?}"
-                        )));
-                    }
-                    retried = true;
-                    tracing::debug!(item = %item_name, ?point, "Retrying chart open confirmation");
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                Err(error) => return Err(error),
+                break scan::pointer::Target {
+                    point: close,
+                    pixels: chart.dimensions(),
+                };
             }
+            if retried {
+                // Only recover while the original HDV remains visible and focused.
+                interface.game.check()?;
+                panel.observe(&chart)?;
+                return Ok(false);
+            }
+            retried = true;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         };
-        if let (Some(saved), Some(output)) = (chart_cache.as_mut(), chart_output)
-            && let Err(error) = saved.remember_header(&args.capture_tool, output).await
-        {
-            tracing::debug!(%error, "Could not cache the chart header crop");
+        if let (Some(saved), Some(output)) = (chart_cache.as_mut(), chart_output) {
+            let _ = saved.remember_header(&args.capture_tool, output).await;
         }
         close_target
     };
     click_chart_target(interface.game, close_target.point, close_target.pixels).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    if let Some(saved) = chart_cache.as_ref() {
-        match saved.header_disappeared(&args.capture_tool).await {
-            Ok(true) => {
-                tracing::debug!("Confirmed chart closure from its header crop");
-                return Ok(());
-            }
-            Ok(false) => {}
-            Err(error) => tracing::debug!(%error, "Chart closure crop capture failed"),
-        }
+    if let Some(saved) = chart_cache.as_ref()
+        && matches!(saved.header_disappeared(&args.capture_tool).await, Ok(true))
+    {
+        return Ok(true);
     }
     let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
     let live_hdv = scan::hdv::Screenshot::decode(&png)?;
@@ -459,7 +397,7 @@ async fn visit_item_chart(
         ));
     }
     panel.observe(&live_hdv)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Sends one click to a confirmed chart control.
@@ -534,28 +472,25 @@ impl LiveCategoryInterface<'_> {
         let program = &self.args.ocr_tool;
         let language = &self.args.language;
         let result = scan::ocr::recognize(program, language, png).await?;
-        let title = match scan::hdv::find_title(&result.words, &result.lines) {
-            Ok(title) => title,
-            Err(error) => {
-                tracing::debug!(%error, "Retrying full-frame title recognition with a bright-text mask");
-                let mask = image.title_mask()?;
-                let result = scan::ocr::recognize(program, language, &mask).await?;
-                scan::hdv::find_title(&result.words, &result.lines)?
-            }
+        let title = if let Ok(title) = scan::hdv::find_title(&result.words, &result.lines) {
+            title
+        } else {
+            let mask = image.title_mask()?;
+            let result = scan::ocr::recognize(program, language, &mask).await?;
+            scan::hdv::find_title(&result.words, &result.lines)?
         };
 
-        match scan::hdv::CachedPanel::new(image, title) {
+        match scan::hdv::CachedPanel::new(image, title, self.args.scan_items) {
             Ok(panel) => Ok(panel),
             Err(Error::Ocr(error)) => {
                 let Some(region) = image.title_region(title) else {
                     return Err(Error::Ocr(error));
                 };
-                tracing::debug!(%error, "Refining the initial HDV title bounds");
                 let crop = image.masked_title_crop(region)?;
                 let result = scan::ocr::recognize_line(program, language, &crop).await?;
                 let title =
                     scan::hdv::find_title(&result.words, &result.lines)?.to_screen_rect(region);
-                scan::hdv::CachedPanel::new(image, title)
+                scan::hdv::CachedPanel::new(image, title, self.args.scan_items)
             }
             Err(error) => Err(error),
         }
@@ -566,8 +501,7 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
     async fn observe(&mut self) -> Result<scan::categories::CategoryPage> {
         self.target = None;
         match self.capture_page().await {
-            Err(Error::Ocr(error)) => {
-                tracing::debug!(%error, "HDV recognition failed; taking one fresh capture");
+            Err(Error::Ocr(_)) => {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 self.capture_page().await
             }
@@ -595,7 +529,6 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
         };
         let output = self.game.clone();
         tokio::task::spawn_blocking(move || {
-            tracing::debug!("Clicking the HDV title before scrolling");
             scan::pointer::click(&output, title_target, 250)?;
             std::thread::sleep(Duration::from_millis(250));
             scan::pointer::scroll(&output, target, direction)

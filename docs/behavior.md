@@ -1,8 +1,8 @@
 # HDV on Draconiros
 
 Linux collects market prices. The phone compares crafts and split lots using
-your budget and professions. The app never places orders or publishes prices
-to Astrub. Profit assumes every listing sells at the displayed price.
+your budget and professions. The app never places orders. Linux can publish
+scanned prices to Astrub. Profit assumes every listing sells at the displayed price.
 
 ## One-time setup
 
@@ -21,18 +21,26 @@ Open the results you want in Dofus, then run this on Linux.
 hdv-session
 ```
 
-Press **Enter** in Zellij. Leave Dofus focused until scanning finishes.
-After the price checks finish, pull down to refresh on your phone.
+Press **Enter** in Zellij and switch to Dofus within five seconds of the prompt.
+Leave Dofus focused until scanning finishes.
+When the scanner finishes or reports an error, Niri returns to the Ghostty
+window that started the scan. The launcher remembers the focused Ghostty
+window and the scanner can also find a unique HDV pane by title. Sync can
+continue in the terminal. After the price checks finish, pull down to refresh
+on your phone.
 
 ```mermaid
 flowchart TD
-    A["Press Enter in Zellij"] --> B["Start capture and focus Dofus"]
+    A["Press Enter in Zellij"] --> B["Switch to Dofus within five seconds"]
     B --> C["Scan the selected HDV results"]
     C --> D{"Scan completed with prices?"}
     D -->|No| E["Stop without syncing"]
     D -->|Yes| F["Save locally and upload to Supabase"]
     F --> G["Read Astrub prices and cache results"]
-    G --> H["Refresh the phone to compare listings"]
+    G --> I{"Draconiros publishing enabled and reads successful?"}
+    I -->|Yes| J["Submit changed lots, read back and cache"]
+    I -->|No| H["Refresh the phone to compare listings"]
+    J --> H
 ```
 
 ## What happens during a scan
@@ -40,9 +48,8 @@ flowchart TD
 1. **Start capture.** The Rust launcher opens a Zellij tab or session. Enter
    starts the sniffer, which waits for capture to be ready before starting
    `hdv-scan --output auto --scan-item --top -v`.
-2. **Focus the game.** Niri finds the Dofus window and its display, focuses it,
-   waits for the switch and checks focus again. You can start from a terminal
-   on the same laptop screen. The game must already be running.
+2. **Switch to the game.** After five seconds the scanner reads the focused
+   Niri window and its output. It never switches to Dofus on your behalf.
 3. **Read the selected results.** The scanner rewinds the current results list,
    visits items and opens price charts when available. It uses screenshots and
    OCR to navigate. The sniffer collects the lot totals. The session does
@@ -55,10 +62,58 @@ flowchart TD
    and stops after three failures. The phone reads the cached results from
    Supabase. A refresh during this step may show partial results.
 
+6. **Publish on Draconiros when enabled.** After all reads succeed, the
+   sniffer submits changed or missing positive totals from this live scan
+   to Astrub, one request per lot. It checks each item's current prices again
+   and caches them in Supabase. A match confirms what Astrub displays.
+   It can reflect your own submission. Manual entries and saved files are excluded.
+
+### Enable public price contributions
+
+Only use this on Draconiros. The sniffer assumes server 3 and cannot detect
+a server switch. Run once in Fish to generate a persistent anonymous installation ID.
+
+```fish
+set -Ux HDV_ASTRUB_DRACONIROS_ID (cat /proc/sys/kernel/random/uuid)
+```
+
+Use a new Zellij session or `hdv-session --direct` so the sniffer inherits the
+variable. Run `set -eU HDV_ASTRUB_DRACONIROS_ID` and restart the session to
+disable publishing. The NixOS launcher prefers the installed sniffer wrapper.
+Update it when deploying changes to the sniffer.
+
+The sniffer skips observations at least an hour old or dated in the future.
+A rejected submission stops further writes. Check the log and rescan for
+fresh prices. The changes file records differences before publication.
+
 If the focus check detects a different window or workspace, scanning stops.
 A cancelled, failed or empty scan skips sync. Return to the Zellij pane and
 press Enter to retry. Once upload starts, a failed Astrub read does not undo
 the upload.
+
+## Run the local scanner with Cargo
+
+From the repository root in the Nix dev shell, run the scanner alone.
+
+```fish
+cargo run --release -p hdv-scan -- --scan-item
+```
+
+For the full session, build the local binaries and use the installed NixOS capture wrapper.
+
+```fish
+cargo build --locked -p hdv-scan --bins
+cargo run --locked -p hdv-scan --bin hdv-session -- --direct
+```
+
+Omit `--direct` to use Zellij. The standalone scanner leaves focus alone.
+
+## Dofus inside Xwayland
+
+Keep Dofus in front inside the fullscreen nested desktop. Niri sees the
+whole X server as one window. Use output scale 1.0 and match the capture
+resolution. The scanner reads the X display from the window title, checks
+cursor placement and holds button 1 for 500 ms using separate xdotool commands.
 
 ## Which prices count
 
@@ -142,7 +197,7 @@ an unverified observation to Supabase. Rescan to replace it with newer evidence.
 
 | Symptom | Next step |
 | --- | --- |
-| Niri finds multiple clients or misses the game | Run `hdv-scan --list-windows`, then use `hdv-session --window-id 42` with the actual game ID. |
+| Focused window or output is unexpected | Run `hdv-scan --list-windows`, then use `hdv-session --window-id 42` with the actual game ID. |
 | Wrong display | Run `hdv-scan --list-outputs` and restrict the session to a connector, for example `hdv-session eDP-1`. |
 | No Zellij wanted | Run `hdv-sniffer --scan-output auto -v` to start immediately. |
 | No offers appear | Check profession levels, available budget, ingredient prices and the finished ×1 listing in **Verify**. |

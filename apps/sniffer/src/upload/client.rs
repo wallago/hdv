@@ -79,6 +79,33 @@ impl Client {
         Self::json(response)
     }
 
+    /// Send only public observation fields, without the Supabase key.
+    pub(crate) fn publish(&self, body: &serde_json::Value) -> Result<(), String> {
+        self.post_observation("https://www.astrub.net/api/companion/prices.php", body)
+    }
+
+    /// Reject application errors even when the HTTP request succeeded.
+    fn post_observation(&self, url: &str, body: &serde_json::Value) -> Result<(), String> {
+        let response = self
+            .agent
+            .post(url)
+            .header(
+                "User-Agent",
+                concat!("hdv-sniffer/", env!("CARGO_PKG_VERSION")),
+            )
+            .content_type("application/json")
+            .send(body.to_string())
+            .map_err(|e| e.to_string())?;
+        let reply = Self::json(response)?;
+        if reply["ok"] != true {
+            return Err(reply["error"]
+                .as_str()
+                .unwrap_or("Unconfirmed submission")
+                .to_owned());
+        }
+        Ok(())
+    }
+
     /// Calls a fixed function on the configured Supabase project.
     pub(crate) fn rpc(
         &self,
@@ -141,7 +168,10 @@ mod tests {
     use super::*;
 
     /// Serves one request with `status`, and returns what it received.
-    fn serve_once(status: &str) -> std::io::Result<(String, thread::JoinHandle<String>)> {
+    fn serve_once(
+        status: &str,
+        payload: &'static str,
+    ) -> std::io::Result<(String, thread::JoinHandle<String>)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}", listener.local_addr()?);
         let status = status.to_owned();
@@ -164,7 +194,10 @@ mod tests {
             }
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
-            let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\n\r\nno");
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{payload}",
+                payload.len()
+            );
             let _ = reader.get_mut().write_all(reply.as_bytes());
             format!("{head}\r\n{}", String::from_utf8_lossy(&body))
         });
@@ -173,7 +206,7 @@ mod tests {
 
     #[test]
     fn posts_the_batch_with_the_key() -> std::io::Result<()> {
-        let (url, server) = serve_once("204 No Content")?;
+        let (url, server) = serve_once("204 No Content", "")?;
         let client = Client::new(&url, "sb_secret_abc");
         assert_eq!(client.send(&Batch::default()), Ok(()));
         let request = server.join().unwrap_or_default();
@@ -191,7 +224,7 @@ mod tests {
 
     #[test]
     fn an_error_status_fails() -> std::io::Result<()> {
-        let (url, server) = serve_once("401 Unauthorized")?;
+        let (url, server) = serve_once("401 Unauthorized", "no")?;
         let client = Client::new(&url, "bad");
         let result = client.send(&Batch::default());
         let _ = server.join();
@@ -199,6 +232,25 @@ mod tests {
             matches!(&result, Err(error) if error.starts_with("401")),
             "{result:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn public_requests_isolate_credentials_and_require_acceptance() -> std::io::Result<()> {
+        for (status, response, success) in [
+            ("200 OK", r#"{"ok":true}"#, true),
+            ("200 OK", r#"{"ok":false}"#, false),
+            ("429 Too Many Requests", r#"{"ok":true}"#, false),
+        ] {
+            let (url, server) = serve_once(status, response)?;
+            let client = Client::new(&url, "private-key");
+            let body = serde_json::json!({"quantity":10,"price":7889});
+            assert_eq!(client.post_observation(&url, &body).is_ok(), success);
+            let request = server.join().unwrap_or_default();
+            assert!(request.starts_with("POST / "));
+            assert!(request.ends_with(&body.to_string()));
+            assert!(!request.contains("private-key"));
+        }
         Ok(())
     }
 

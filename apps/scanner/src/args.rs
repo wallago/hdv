@@ -24,8 +24,8 @@ pub struct Args {
     /// Path to the application config file (TOML).
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Choose a specific Niri window (see --list-windows).
-    #[arg(long, requires = "output")]
+    /// Optionally require the manually focused window to match this ID.
+    #[arg(long, requires = "scan_mode")]
     pub window_id: Option<u64>,
     /// Named Wayland output, or auto for the Dofus workspace.
     #[arg(
@@ -36,13 +36,13 @@ pub struct Args {
     )]
     pub output: Option<String>,
     /// Scan item results and visit available price charts.
-    #[arg(long = "scan-item", requires = "output", group = "scan_mode")]
+    #[arg(long = "scan-item", group = "scan_mode", conflicts_with_all = ["list_outputs", "list_windows"])]
     pub scan_items: bool,
     /// Check resource categories in the live HDV sidebar.
-    #[arg(long, requires = "output", group = "scan_mode")]
+    #[arg(long, group = "scan_mode", conflicts_with_all = ["list_outputs", "list_windows"])]
     pub check_categories: bool,
     /// Scroll the selected list to the top before scanning.
-    #[arg(long, requires_all = ["output", "scan_mode"])]
+    #[arg(long, requires = "scan_mode")]
     pub top: bool,
     /// List connected Niri outputs and their logical geometry.
     #[arg(long, conflicts_with = "list_windows")]
@@ -99,6 +99,14 @@ mod tests {
         assert_eq!(args.niri_tool, "niri");
         assert_eq!(args.ocr_tool, "tesseract");
         assert_eq!(args.language, "fra+eng");
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_focused_window_defaults() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from([BIN, "--scan-item"])?;
+        assert!(args.scan_items);
+        assert!(args.window_id.is_none() && args.output.is_none());
         Ok(())
     }
 

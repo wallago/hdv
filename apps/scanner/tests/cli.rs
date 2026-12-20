@@ -40,7 +40,7 @@ fn help_lists_the_live_output_option() -> std::io::Result<()> {
 fn missing_input_exits_with_error() -> std::io::Result<()> {
     let output = run(&[])?;
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--output"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--scan-item"));
     Ok(())
 }
 
@@ -63,7 +63,8 @@ fn requires_one_mode_for_live_scans() -> std::io::Result<()> {
     for args in [
         &["--output", "DP-2"][..],
         &["--output", "DP-2", "--scan-item", "--check-categories"][..],
-        &["--scan-item"][..],
+        &["--scan-item", "--probe-item"][..],
+        &["--scan-item", "--list-windows"][..],
         &["--list-outputs", "--top"][..],
     ] {
         let output = run(args)?;

@@ -11,6 +11,8 @@ use crate::{prelude::*, scan::hdv::Rect};
 pub(super) struct WindowInfo {
     /// Stable identifier of the window while it remains open.
     pub(super) id: u64,
+    /// Client process reported by Niri, used to identify nested X servers.
+    pub(super) pid: Option<u32>,
     /// Window title, when provided by the application.
     pub(super) title: Option<String>,
     /// Application ID, when provided by the Wayland client.
@@ -46,9 +48,8 @@ pub(crate) async fn capture_region(program: &str, geometry: &str) -> Result<Vec<
     capture_png(program, "-g", geometry).await
 }
 
-/// Captures an uncompressed PNG and logs capture time.
+/// Captures an uncompressed PNG.
 async fn capture_png(program: &str, selector: &str, area: &str) -> Result<Vec<u8>> {
-    let started = std::time::Instant::now();
     let result = Command::new(program)
         .args([selector, area, "-t", "png", "-l", "0", "-"])
         .output()
@@ -59,12 +60,6 @@ async fn capture_png(program: &str, selector: &str, area: &str) -> Result<Vec<u8
             "capture of '{area}' returned an empty image"
         )));
     }
-    tracing::debug!(
-        selector,
-        area,
-        elapsed_ms = started.elapsed().as_millis(),
-        "Captured screenshot"
-    );
     Ok(result.stdout)
 }
 
@@ -142,6 +137,10 @@ pub(super) async fn windows(niri: &str) -> Result<Vec<WindowInfo>> {
         .iter()
         .map(|value| {
             Ok(WindowInfo {
+                pid: value
+                    .get("pid")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| u32::try_from(id).ok()),
                 id: value
                     .get("id")
                     .and_then(Value::as_u64)
