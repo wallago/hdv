@@ -351,6 +351,37 @@ async fn scroll_item_results(
     Ok(image)
 }
 
+/// Check that the row still contains the intended item after the hover delay.
+async fn check_probe_target(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    item: &scan::items::ItemRow,
+    target: scan::pointer::Target,
+) -> Result<()> {
+    let args = interface.args;
+    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+    let image = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&image)?;
+    let rows = scan::items::recognize(
+        &image,
+        panel.results,
+        panel.title.bottom - panel.title.top,
+        &args.ocr_tool,
+        &args.language,
+    )
+    .await?;
+    let actual = rows
+        .iter()
+        .find(|row| (row.bounds.top..row.bounds.bottom).contains(&target.point.1));
+    tracing::info!(expected = %item.name, observed = ?actual.map(|row| &row.name), "Probe row immediately before click");
+    if actual.is_none_or(|row| row.visit_key().0 != item.visit_key().0) {
+        return Err(Error::Input(
+            "Probe row changed or became unreadable during hover. Click cancelled".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Opens one item and visits its chart when available.
 async fn visit_item(
     interface: &LiveCategoryInterface<'_>,
@@ -374,7 +405,14 @@ async fn visit_item(
     tracing::debug!(point = ?target.point, "Item click target");
     let click_point = target.point;
     let (x11, probe) = (args.x11_click, args.probe_item);
-    tokio::task::spawn_blocking(move || scan::pointer::open_item(&output, target, x11, probe))
+    tokio::task::spawn_blocking(move || scan::pointer::hover_item(&output, target, x11, probe))
+        .await
+        .map_err(|error| Error::Input(format!("Item hover failed: {error}")))??;
+    if probe {
+        check_probe_target(interface, panel, item, target).await?;
+    }
+    let output = interface.game.clone();
+    tokio::task::spawn_blocking(move || scan::pointer::click_item(&output, target, x11, probe))
         .await
         .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
     tokio::time::sleep(Duration::from_millis(if probe { 2000 } else { 100 })).await;

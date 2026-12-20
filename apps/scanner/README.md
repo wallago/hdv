@@ -16,11 +16,16 @@ inside the sidebar.
 
 The scanner targets the center of the row, waits 350 ms, checks focus and runs
 `wlrctl pointer click left` once. Use `-vv` to see the command and exit status.
-Add `--x11-click` to use xdotool on the selected Xwayland display instead.
+With `--x11-click`, use fullscreen rootful Xwayland at the capture resolution.
+The scanner moves the X cursor directly after the Wayland move and checks its
+position before clicking. A size or position mismatch cancels the click.
 
 To test two rows, run `hdv-scan --output auto --scan-item --probe-item -vv`.
 Keep the mouse still. The probe clicks two distinct visible items.
-For each it hovers for five seconds, left-clicks once, waits two seconds and
+For each it hovers for five seconds and rechecks the item name before clicking.
+A changed or unreadable name cancels the click. On rootful Xwayland the probe
+logs the requested point and the X cursor position when xdotool is available.
+It left-clicks once, waits two seconds and
 checks the panel. It looks up the second item again by name. If that name
 is unreadable, it tries another item seen in both captures below the first
 row. Use `-vv` to compare both row lists. Without a match it stops after

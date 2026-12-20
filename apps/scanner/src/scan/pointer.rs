@@ -63,13 +63,74 @@ enum Action {
     Scroll(i32),
 }
 
-/// Use the same compositor click as a manual wlrctl command unless X11 is requested.
-pub(crate) fn open_item(game: &Game, target: Target, x11: bool, probe: bool) -> Result<()> {
+/// Place the pointer on the selected row before the probe checks its contents.
+pub(crate) fn hover_item(game: &Game, target: Target, x11: bool, probe: bool) -> Result<()> {
     let display = item_display(game.x_display, x11)?;
     move_pointer(game, target, Action::Move)?;
+    if let Some(number) = display {
+        let geometry = x_query(number, &["getdisplaygeometry"])?;
+        check_geometry(&geometry, target.pixels)?;
+        if probe {
+            let before = x_query(number, &["getmouselocation", "--shell"])?;
+            tracing::info!(requested = ?target.point, actual = ?cursor_position(&before), "Xwayland cursor after Wayland move");
+        }
+        game.check()?;
+        let (x, y) = target.point;
+        x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
+    }
     let settle_ms = if probe { 5000 } else { 350 };
     tracing::info!(point = ?target.point, x11, settle_ms, "Waiting before one item left-click");
     thread::sleep(Duration::from_millis(settle_ms));
+    Ok(())
+}
+
+/// Query or position the mouse on the specific X server selected in Niri.
+fn x_query(number: u32, args: &[&str]) -> Result<String> {
+    let output = Command::new("xdotool")
+        .env("DISPLAY", format!(":{number}"))
+        .args(args)
+        .output()?;
+    super::capture::ensure_success("xdotool", output.status, &output.stderr)?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Absolute screenshot coordinates require a full-size Xwayland desktop.
+fn check_geometry(geometry: &str, pixels: (u32, u32)) -> Result<()> {
+    if geometry.trim() != format!("{} {}", pixels.0, pixels.1) {
+        return Err(Error::Input(format!(
+            "Xwayland size {geometry} differs from screenshot {pixels:?}. Use fullscreen or omit --x11-click"
+        )));
+    }
+    Ok(())
+}
+
+/// Read the X server's cursor position independently of the Wayland move.
+fn cursor_position(text: &str) -> Option<(u32, u32)> {
+    let field = |key| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .parse::<u32>()
+            .ok()
+    };
+    Some((field("X=")?, field("Y=")?))
+}
+
+/// Refuse an explicit X11 click at a different point. Wayland probes only report X coordinates.
+pub(crate) fn click_item(game: &Game, target: Target, x11: bool, probe: bool) -> Result<()> {
+    let display = item_display(game.x_display, x11)?;
+    if (probe || x11)
+        && let Some(number) = game.x_display
+    {
+        let observation = x_query(number, &["getmouselocation", "--shell"]);
+        let actual = observation.as_deref().ok().and_then(cursor_position);
+        tracing::info!(requested = ?target.point, ?actual, number, "Xwayland cursor before click");
+        if x11 && actual != Some(target.point) {
+            return Err(Error::Input(format!(
+                "Xwayland cursor {actual:?} missed {:?}. Click cancelled",
+                target.point
+            )));
+        }
+    }
     game.check()?;
     run_click(item_command(display))
 }
@@ -285,6 +346,17 @@ fn wayland_error(error: impl Display) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_x_cursor_without_confusing_window_or_screen() {
+        assert_eq!(
+            cursor_position("WINDOW=9\nY=264\nX=1084\nSCREEN=0"),
+            Some((1084, 264))
+        );
+        assert_eq!(cursor_position("X=1084"), None);
+        assert!(check_geometry("1920 1080\n", (1920, 1080)).is_ok());
+        assert!(check_geometry("1280 720", (1920, 1080)).is_err());
+    }
 
     #[test]
     fn nested_item_uses_selected_display_and_one_held_left_click() {
