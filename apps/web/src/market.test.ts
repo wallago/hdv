@@ -8,9 +8,14 @@ function lot(item_id: number, lot_size: number, price: number): Lot {
   return { item_id, lot_size, price, seen_at: at };
 }
 const local = [lot(13919, 1, 1487), lot(13919, 10, 7889), lot(44, 1, 20000)];
+const averages = [
+  { item_id: 13919, price: 1400 },
+  { item_id: 44, price: 15000 },
+];
 const snapshot: Snapshot = {
   local,
   checks: local.map((row) => ({ ...row, source: "astrub", recorded_at: at })),
+  averages,
 };
 const profile = { ...emptyProfile, jobs: { Forgeron: 7 } };
 const recipe: Recipe = {
@@ -46,6 +51,7 @@ test("checks level, costs and output without historical sales", () => {
 test("one fresh lot cannot verify a stale one", () => {
   const stale = {
     local,
+    averages,
     checks: snapshot.checks.map((row) =>
       row.lot_size === 10 ? { ...row, recorded_at: "2026-11-11T15:37:27+01:00" } : row,
     ),
@@ -69,7 +75,7 @@ test("missing, changed, future and aging prices never verify", () => {
     { recorded_at: new Date(now - 21600000).toISOString() },
   ]) {
     expect(
-      calc({ local, checks: snapshot.checks.map((row) => ({ ...row, ...patch })) }).splits,
+      calc({ ...snapshot, checks: snapshot.checks.map((row) => ({ ...row, ...patch })) }).splits,
     ).toHaveLength(0);
   }
 });
@@ -78,7 +84,7 @@ test("a newer manual price blocks even the local mode", () => {
     ...snapshot.checks,
     { item_id: 13919, lot_size: 10, price: 7889, recorded_at: at, source: "manual" as const },
   ];
-  expect(calc({ local, checks }, 500000, true).splits).toHaveLength(0);
+  expect(calc({ ...snapshot, checks }, 500000, true).splits).toHaveLength(0);
 });
 test("wallet, reserve and invalid stored levels", () => {
   const p = readProfile({ wallet: 500000, reserve: 50000, level: 85, jobs: { Paysan: 201 } });
@@ -89,7 +95,7 @@ test("wallet, reserve and invalid stored levels", () => {
 
 test("matches the Astrub craft fee and profit for a 9489 K sale", () => {
   const sample = [lot(44, 1, 9489), lot(13919, 1, 7335)];
-  const rows = evidence({ local: sample, checks: [] }, now);
+  const rows = evidence({ local: sample, checks: [], averages }, now);
   const single = { ...recipe, ingredients: [{ id: 13919, quantity: 1 }] };
   const result = calculate(rows, [single], profile, 500000, true);
   expect(result.crafts[0]).toMatchObject({ cost: 7335, fee: 189, profit: 1965 });
@@ -111,8 +117,12 @@ test("use a 6h03 scan, exclude expired and future prices", () => {
     const time = new Date(now - hours * 3600000).toISOString();
     const scan = local.map((row) => ({ ...row, seen_at: time }));
     for (const data of [
-      { local: scan, checks: [] },
-      { local: [], checks: snapshot.checks.map((row) => ({ ...row, recorded_at: time })) },
+      { local: scan, checks: [], averages },
+      {
+        local: [],
+        checks: snapshot.checks.map((row) => ({ ...row, recorded_at: time })),
+        averages,
+      },
     ]) {
       expect(calc(data, 400000, true).splits).toHaveLength(hours >= 0 && hours <= 168 ? 1 : 0);
     }
@@ -124,10 +134,16 @@ test("newer Astrub quote wins once per lot and mismatches are unverified", () =>
     recorded_at: new Date(now).toISOString(),
     price: row.lot_size === 10 ? 7000 : row.price,
   }));
-  const result = calc({ local, checks }, 400000, true);
+  const result = calc({ ...snapshot, checks }, 400000, true);
   expect(result.splits).toHaveLength(1);
   expect(result.splits[0]).toMatchObject({ cost: 7000, verified: false });
   expect(result.stats).toMatchObject({ lots: 3, items: 2, splits: { incomplete: 1 } });
   expect(calc(snapshot, 10).stats.splits.overBudget).toBe(1);
-  expect(calc({ local: [], checks: [] }).stats.crafts.incomplete).toBe(1);
+  expect(calc({ local: [], checks: [], averages }).stats.crafts.incomplete).toBe(1);
+});
+test("leaves out sales far above the chart average, or with no chart", () => {
+  const troll = { ...snapshot, averages: [{ item_id: 13919, price: 100 }, ...averages.slice(1)] };
+  expect(calc(troll).splits).toHaveLength(0);
+  expect(calc({ ...snapshot, averages: [] }).splits).toHaveLength(0);
+  expect(calc({ ...snapshot, averages: [] }).crafts).toHaveLength(0);
 });

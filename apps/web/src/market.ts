@@ -10,6 +10,8 @@ export interface Lot {
 export interface Snapshot {
   local: Lot[];
   checks: Observation[];
+  /** Each item's average unit price over its last 7 chart days. */
+  averages: { item_id: number; price: number }[];
 }
 export type Job = keyof Profile["jobs"];
 export interface Recipe {
@@ -101,12 +103,15 @@ export async function catalogue(job: Job, level: number, signal: AbortSignal): P
 }
 
 const DAY = 86_400_000;
+/** A sale priced over this many times the item's chart average won't sell. */
+const MAX_OVER_AVERAGE = 1.5;
 
 export function evidence(snapshot: Snapshot, now: number) {
   const local = new Map(snapshot.local.map((lot) => [`${lot.item_id}/${lot.lot_size}`, lot]));
   const index = new Map(
     snapshot.checks.map((row) => [`${row.item_id}/${row.lot_size}/${row.source}`, row]),
   );
+  const averages = new Map((snapshot.averages ?? []).map((row) => [row.item_id, row.price]));
   const keys = new Set(local.keys());
   for (const row of snapshot.checks) {
     if (row.source === "astrub" && row.price) keys.add(`${row.item_id}/${row.lot_size}`);
@@ -148,6 +153,7 @@ export function evidence(snapshot: Snapshot, now: number) {
       age,
       usable,
       status,
+      average: averages.get(scan?.item_id ?? remote?.item_id ?? 0),
     };
   });
 }
@@ -215,6 +221,13 @@ export function calculate(
     crafts: { incomplete: 0, overBudget: 0, unprofitable: 0 },
     splits: { incomplete: 0, overBudget: 0, unprofitable: 0 },
   };
+  // A sale counts only at a price the item really sells for: troll
+  // listings (5 000 015 K for a paint) and items with no chart are left out.
+  function sellable(sale: Offer) {
+    return (
+      sale.average !== undefined && sale.price <= sale.average * sale.lot_size * MAX_OVER_AVERAGE
+    );
+  }
   const missing = new Map<number, number>();
   function add(basket: Basket, sale: Offer, listings: number, recipe?: Recipe) {
     const fee = Math.floor(sale.price / 50) * listings;
@@ -238,7 +251,7 @@ export function calculate(
     if (group.length < 2) stats.splits.incomplete++;
     for (const offer of group)
       for (const sale of group) {
-        if (sale.lot_size < offer.lot_size)
+        if (sale.lot_size < offer.lot_size && sellable(sale))
           add(
             { cost: offer.price, buys: [{ offer, count: 1 }] },
             sale,
@@ -248,7 +261,7 @@ export function calculate(
   }
   for (const recipe of recipes) {
     if ((profile.jobs[recipe.job] ?? 0) < recipe.level) continue;
-    const sale = byItem.get(recipe.id)?.find((row) => row.lot_size === 1);
+    const sale = byItem.get(recipe.id)?.find((row) => row.lot_size === 1 && sellable(row));
     const basket: Basket = { buys: [], cost: 0 };
     const absent = new Set<number>();
     if (!sale) absent.add(recipe.id);

@@ -30,6 +30,10 @@ function fake(signed = true): Backend {
           { item_id: 44, lot_size: 1, price: 1500, seen_at },
         ],
         checks: [],
+        averages: [
+          { item_id: 1, price: 80 },
+          { item_id: 44, price: 1500 },
+        ],
       };
     },
     requestCheck: vi.fn(async () => {}),
@@ -120,6 +124,7 @@ test("Astrub-only estimates identify older prices and explain filtered results",
       price: lot_size === 1 ? 536 : 4495,
       recorded_at,
     })),
+    averages: [{ item_id: 747, price: 500 }],
   });
   render(<App backend={api} names={names} />);
   fireEvent.click(await screen.findByText("Split lots"));
