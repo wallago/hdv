@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.9 - 2026-12-21
+
+### 🚀 Features
+
+- *(web)* Use wallet balance and surface seven-day market estimates  by @wallago in [#50](https://github.com/wallago/hdv/pull/50)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.8...v0.1.9
+
 ## 0.1.8 - 2026-12-20
 
 ### 🚀 Features
