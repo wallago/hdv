@@ -180,14 +180,7 @@ fn read_entries(body: &[Field], named: &[u64]) -> Vec<ItemPrices> {
             _ => None,
         })
         .filter_map(|entry| {
-            let mut lists = entry.iter().filter_map(|field| match field.value {
-                Value::Varint(_) => None,
-                _ => packed_reading(&field.value),
-            });
-            let prices = lists.next()?;
-            if lists.next().is_some() || prices.is_empty() || prices.len() > LOTS.len() {
-                return None;
-            }
+            let prices = price_list(entry)?;
             let mut matched: Vec<u64> = varints(entry).filter(|n| named.contains(n)).collect();
             matched.sort_unstable();
             matched.dedup();
@@ -200,6 +193,37 @@ fn read_entries(body: &[Field], named: &[u64]) -> Vec<ItemPrices> {
             Some(ItemPrices { item, kind, prices })
         })
         .collect()
+}
+
+/// The one list in an item `entry` that reads as its lot prices: one to four
+/// numbers, bigger lots never cheaper.
+///
+/// Consumables also carry their effects as a small sub-message (`csrv` in
+/// December 2026: `4 { 2: 210, 8: 110 }`), whose bytes can read as numbers
+/// too. When several lists fit, a real sub-message is not the price list.
+fn price_list(entry: &[Field]) -> Option<Vec<u64>> {
+    let lists: Vec<(bool, Vec<u64>)> = entry
+        .iter()
+        .filter_map(|field| match &field.value {
+            Value::Varint(_) => None,
+            value => packed_reading(value).map(|list| (matches!(value, Value::Message(..)), list)),
+        })
+        .filter(|(_, list)| {
+            let on_sale: Vec<u64> = list.iter().copied().filter(|p| *p > 0).collect();
+            !list.is_empty()
+                && list.len() <= LOTS.len()
+                && on_sale.windows(2).all(|pair| pair[0] <= pair[1])
+        })
+        .collect();
+    let mut fit: Vec<Vec<u64>> = match lists.as_slice() {
+        [(_, only)] => return Some(only.clone()),
+        _ => lists
+            .into_iter()
+            .filter(|(message, _)| !message)
+            .map(|(_, list)| list)
+            .collect(),
+    };
+    if fit.len() == 1 { fit.pop() } else { None }
 }
 
 /// One day of an item's price history: its average price that day, and how
@@ -547,6 +571,48 @@ mod tests {
                     item: 16487,
                     kind: Some(38),
                     prices: vec![999, 11662, 167_659, 1_999_999]
+                }]
+            }]
+        );
+    }
+
+    /// A consumable's `csrv` entry from the December 21 capture (Pain de
+    /// Frostiz): its effects sit next to the prices.
+    #[test]
+    fn reads_consumable_prices_next_to_their_effects() {
+        let listed: Vec<u8> = [3990, 25488, 209_974, 2_099_999]
+            .into_iter()
+            .flat_map(varint_bytes)
+            .collect();
+        let effects = [int_field(2, 210), int_field(8, 110)].concat();
+        let entry = [
+            int_field(1, 39989),
+            bytes_field(2, &listed),
+            int_field(3, 33),
+            bytes_field(4, &effects),
+            int_field(5, 11503),
+        ]
+        .concat();
+        let body = [
+            int_field(1, 33),
+            bytes_field(2, &entry),
+            int_field(3, 11503),
+        ]
+        .concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/csrv"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        let fields = decode(&bytes_field(3, &bytes_field(1, &any))).unwrap();
+        assert_eq!(
+            prices(&fields, "kjo"),
+            vec![Found {
+                name: "csrv".to_owned(),
+                items: vec![ItemPrices {
+                    item: 11503,
+                    kind: Some(33),
+                    prices: vec![3990, 25488, 209_974, 2_099_999]
                 }]
             }]
         );

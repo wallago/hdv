@@ -10,7 +10,7 @@ port = 5555
 # whatever the name; this only silences the log line saying it was renamed.
 # If prices stop showing, find the new message with
 # `--find <a price you see in game>`.
-prices_message = "kjo"
+prices_message = "csrv"
 # Type name of the message holding every item's average price, sent when the
 # HDV opens. Same caveat as above (read by shape if it holds 100+ items).
 averages_message = "isr"
