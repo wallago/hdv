@@ -1,2 +1,12 @@
-# No scanner-specific settings yet.
-# Command-line flags select the screenshot and OCR executables.
+# ~/.config/hdv-scan/config.toml · shared by hdv-scan and hdv-session.
+# Times are milliseconds. Increase hold_ms if Xwayland misses clicks.
+item_settle_ms  = 80
+chart_settle_ms = 40
+hold_ms         = 80
+refresh_ms      = 80
+
+# Keep consecutive pages overlapping. Reduce steps if rows get skipped.
+scroll_steps   = 8
+rewind_steps   = 12
+category_steps = 12
+scroll_wait_ms = 180

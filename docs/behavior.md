@@ -113,7 +113,9 @@ Omit `--direct` to use Zellij. The standalone scanner leaves focus alone.
 Keep Dofus in front inside the fullscreen nested desktop. Niri sees the
 whole X server as one window. Use output scale 1.0 and match the capture
 resolution. The scanner reads the X display from the window title, checks
-cursor placement and holds button 1 for 500 ms using separate xdotool commands.
+cursor placement and holds button 1 for 80 ms by default using separate
+xdotool commands. Adjust [click and scroll settings](../apps/scanner/README.md#timing-and-scrolling)
+in `~/.config/hdv-scan/config.toml` between scans.
 
 ## Which prices count
 

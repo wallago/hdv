@@ -40,18 +40,14 @@ pub(crate) enum Direction {
     Down,
 }
 
-/// Moves the pointer to the category panel and sends twelve wheel notches.
-pub(crate) fn scroll(game: &Game, target: Target, direction: Direction) -> Result<()> {
+/// Send a configured number of wheel notches in the requested direction.
+pub(crate) fn scroll(game: &Game, target: Target, direction: Direction, notches: u8) -> Result<()> {
+    let steps = i32::from(notches);
     let steps = match direction {
-        Direction::Up => -12,
-        Direction::Down => 12,
+        Direction::Up => -steps,
+        Direction::Down => steps,
     };
     move_pointer(game, target, Action::Scroll(steps))
-}
-
-/// Moves the pointer to the results pane and sends eight downward wheel notches.
-pub(crate) fn scroll_results(game: &Game, target: Target) -> Result<()> {
-    move_pointer(game, target, Action::Scroll(8))
 }
 
 /// Action to send through the pointer that moved to the target.
@@ -94,10 +90,11 @@ fn cursor_position(text: &str) -> Option<(u32, u32)> {
     Some((field("X=")?, field("Y=")?))
 }
 
-/// Hold X11 button 1 for 500 ms using separate xdotool processes.
+/// Hold X11 button 1 for the configured interval using separate xdotool processes.
 /// Always attempt release after dispatching the press, including on command failure.
 fn send_item_click(
     display: Option<u32>,
+    hold_ms: u64,
     mut send: impl FnMut(Command) -> Result<()>,
     wait: impl FnOnce(Duration),
 ) -> Result<()> {
@@ -113,7 +110,7 @@ fn send_item_click(
     };
     let pressed = send(button("mousedown"));
     if pressed.is_ok() {
-        wait(Duration::from_millis(500));
+        wait(Duration::from_millis(hold_ms));
     }
     let released = send(button("mouseup"));
     pressed.and(released)
@@ -127,7 +124,7 @@ fn timestamp() -> u32 {
 }
 
 /// Move to a target and left-click after the requested delay.
-pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
+pub(crate) fn click(game: &Game, target: Target, settle_ms: u64, hold_ms: u64) -> Result<()> {
     move_pointer(game, target, Action::Move)?;
     if let Some(number) = game.x_display {
         check_geometry(&x_query(number, &["getdisplaygeometry"])?, target.pixels)?;
@@ -135,7 +132,7 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
         let (x, y) = target.point;
         x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
     }
-    thread::sleep(Duration::from_millis(settle_ms.max(80)));
+    thread::sleep(Duration::from_millis(settle_ms));
     if let Some(number) = game.x_display {
         let position = x_query(number, &["getmouselocation", "--shell"])?;
         if cursor_position(&position) != Some(target.point) {
@@ -145,7 +142,7 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64) -> Result<()> {
         }
     }
     game.check()?;
-    send_item_click(game.x_display, run_click, thread::sleep)
+    send_item_click(game.x_display, hold_ms, run_click, thread::sleep)
 }
 
 /// Native Wayland windows use the compositor's left button.
@@ -323,6 +320,7 @@ mod tests {
         let mut held = Duration::ZERO;
         send_item_click(
             Some(7),
+            65,
             |command| {
                 assert_eq!(command.get_program(), "xdotool");
                 assert!(
@@ -340,7 +338,7 @@ mod tests {
             },
             |duration| held = duration,
         )?;
-        assert_eq!(held, Duration::from_millis(500));
+        assert_eq!(held, Duration::from_millis(65));
         assert_eq!(events, [["mousedown", "1"], ["mouseup", "1"]]);
         Ok(())
     }
@@ -350,6 +348,7 @@ mod tests {
         let mut released = false;
         let result = send_item_click(
             Some(1),
+            65,
             |command| {
                 if command.get_args().eq(["mouseup", "1"]) {
                     released = true;
@@ -368,6 +367,7 @@ mod tests {
         let mut count = 0;
         send_item_click(
             None,
+            65,
             |command| {
                 count += 1;
                 assert_eq!(command.get_program(), "wlrctl");
