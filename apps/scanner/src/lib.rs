@@ -21,6 +21,6 @@ use prelude::*;
 /// Returns an error if configuration, screenshot capture, or OCR fails.
 pub async fn run(args: &Args) -> Result<()> {
     better_panic::install();
-    config::Config::load(args.config.as_deref())?;
-    app::run(args).await
+    let config = config::Config::load(args.config.as_deref())?;
+    app::run(args, config).await
 }

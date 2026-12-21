@@ -2,10 +2,10 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use crate::{args::Args, prelude::*, scan};
+use crate::{args::Args, config::Config, prelude::*, scan};
 
 /// Runs Niri discovery or scans the live HDV categories on a named output.
-pub(crate) async fn run(args: &Args) -> Result<()> {
+pub(crate) async fn run(args: &Args, config: Config) -> Result<()> {
     if args.list_outputs {
         return scan::capture::list_outputs(&args.niri_tool).await;
     }
@@ -20,10 +20,10 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
     }
     let output = args.output.as_deref().unwrap_or("auto");
     if std::env::var_os("HDV_SESSION").is_none() {
-        return scan_live(args, output).await;
+        return scan_live(args, output, config).await;
     }
     let terminal = scan::focus::session_terminal(&args.niri_tool, output).await;
-    let result = scan_live(args, output).await;
+    let result = scan_live(args, output, config).await;
     if let Err(error) = scan::focus::restore(&args.niri_tool, output, terminal).await {
         tracing::warn!(%error, "Could not return to the HDV terminal");
     }
@@ -32,10 +32,12 @@ pub(crate) async fn run(args: &Args) -> Result<()> {
 
 /// Run the scan after the selected game gains focus.
 #[allow(clippy::print_stdout)]
-async fn scan_live(args: &Args, output: &str) -> Result<()> {
+async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
+    tracing::info!(?config, "Scanner timing and scrolling");
     let game = scan::focus::wait_for_game(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,
+        config,
         output: &game.output,
         game: &game,
         target: None,
@@ -242,16 +244,18 @@ async fn scroll_item_results(
         point: target.point,
         pixels: target.pixels,
     };
-    tokio::task::spawn_blocking(move || {
-        if rewind {
-            scan::pointer::scroll(&output, target, scan::pointer::Direction::Up)
-        } else {
-            scan::pointer::scroll_results(&output, target)
-        }
-    })
-    .await
-    .map_err(|error| Error::Input(format!("Wayland results scroll failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (direction, steps) = if rewind {
+        (scan::pointer::Direction::Up, interface.config.rewind_steps)
+    } else {
+        (
+            scan::pointer::Direction::Down,
+            interface.config.scroll_steps,
+        )
+    };
+    tokio::task::spawn_blocking(move || scan::pointer::scroll(&output, target, direction, steps))
+        .await
+        .map_err(|error| Error::Input(format!("Wayland results scroll failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(interface.config.scroll_wait_ms)).await;
     let png = scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
     let image = scan::hdv::Screenshot::decode(&png)?;
     panel.observe(&image)?;
@@ -279,10 +283,13 @@ async fn visit_item(
     };
     let output = interface.game.clone();
     tracing::info!("Open item: {}", item.name);
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 350))
-        .await
-        .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let config = interface.config;
+    tokio::task::spawn_blocking(move || {
+        scan::pointer::click(&output, target, config.item_settle_ms, config.hold_ms)
+    })
+    .await
+    .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
+    tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
     let mut detail_seen = false;
     for attempt in 0..2 {
         if attempt == 1 {
@@ -335,8 +342,8 @@ async fn visit_item_chart(
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
-    click_chart_target(interface.game, point, pixels).await?;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    click_chart_target(interface, point, pixels).await?;
+    tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
     let args = interface.args;
     let regional_close = if let Some(saved) = chart_cache.as_ref() {
         saved
@@ -379,8 +386,8 @@ async fn visit_item_chart(
         }
         close_target
     };
-    click_chart_target(interface.game, close_target.point, close_target.pixels).await?;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    click_chart_target(interface, close_target.point, close_target.pixels).await?;
+    tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
 
     if let Some(saved) = chart_cache.as_ref()
         && matches!(saved.header_disappeared(&args.capture_tool).await, Ok(true))
@@ -402,19 +409,24 @@ async fn visit_item_chart(
 
 /// Sends one click to a confirmed chart control.
 async fn click_chart_target(
-    output: &scan::focus::Game,
+    interface: &LiveCategoryInterface<'_>,
     point: (u32, u32),
     pixels: (u32, u32),
 ) -> Result<()> {
-    let output = output.clone();
+    let output = interface.game.clone();
+    let config = interface.config;
     let target = scan::pointer::Target { point, pixels };
-    tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
-        .await
-        .map_err(|error| Error::Input(format!("Wayland chart click failed: {error}")))?
+    tokio::task::spawn_blocking(move || {
+        scan::pointer::click(&output, target, config.chart_settle_ms, config.hold_ms)
+    })
+    .await
+    .map_err(|error| Error::Input(format!("Wayland chart click failed: {error}")))?
 }
 
 /// Captures and scrolls the HDV sidebar on one live Wayland output.
 struct LiveCategoryInterface<'a> {
+    /// Timing and wheel distances loaded at startup.
+    config: Config,
     /// Scanner commands and OCR language.
     args: &'a Args,
     /// Niri window selected before the first capture.
@@ -528,14 +540,15 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
             pixels: target.pixels,
         };
         let output = self.game.clone();
+        let config = self.config;
         tokio::task::spawn_blocking(move || {
-            scan::pointer::click(&output, title_target, 250)?;
+            scan::pointer::click(&output, title_target, 250, config.hold_ms)?;
             std::thread::sleep(Duration::from_millis(250));
-            scan::pointer::scroll(&output, target, direction)
+            scan::pointer::scroll(&output, target, direction, config.category_steps)
         })
         .await
         .map_err(|error| Error::Input(format!("Wayland scroll task failed: {error}")))??;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(self.config.scroll_wait_ms)).await;
         Ok(())
     }
 
@@ -559,9 +572,12 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
             pixels: frame.pixels,
         };
         let output = self.game.clone();
-        tokio::task::spawn_blocking(move || scan::pointer::click(&output, target, 0))
-            .await
-            .map_err(|error| Error::Input(format!("Wayland click task failed: {error}")))??;
+        let config = self.config;
+        tokio::task::spawn_blocking(move || {
+            scan::pointer::click(&output, target, config.item_settle_ms, config.hold_ms)
+        })
+        .await
+        .map_err(|error| Error::Input(format!("Wayland click task failed: {error}")))??;
         tokio::time::sleep(Duration::from_millis(250)).await;
         Ok(())
     }

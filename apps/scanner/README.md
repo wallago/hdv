@@ -20,8 +20,24 @@ input. Optional `--window-id` and `--output` filters only restrict selection.
 
 For Dofus inside fullscreen Xwayland, use the capture resolution and scale
 1.0. The scanner detects the X display, checks cursor placement and holds
-the left button for 500 ms. The standalone command leaves focus alone.
+the left button for 80 ms by default. The standalone command leaves focus alone.
 The session launcher returns to Ghostty when the scan ends.
+
+### Timing and scrolling
+
+Both commands load `~/.config/hdv-scan/config.toml` (or the equivalent under
+`$XDG_CONFIG_HOME`) each time scanning starts. Copy the settings you want
+from [config.example.toml](config.example.toml). Missing fields use the defaults.
+For a standalone run, `--config PATH` overrides the file location.
+
+- Times accept 1–5000 ms. If clicks highlight rows without opening them,
+  increase `hold_ms` first. It applies to Xwayland. Native Wayland uses
+  a single wlrctl click. Increase `refresh_ms` if chart recognition retries often.
+- Wheel distances accept 1–24 notches. Keep at least one full item in common
+  between pages. Large steps can skip rows. Increase `scroll_wait_ms` if
+  the list is still moving or the scanner stops early.
+- To restore the original waits, set `item_settle_ms = 350`, `hold_ms = 500`,
+  `chart_settle_ms = 80`, `refresh_ms = 100` and `scroll_wait_ms = 300`.
 
 List the connected outputs:
 
