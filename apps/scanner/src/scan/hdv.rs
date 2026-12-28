@@ -546,6 +546,55 @@ pub(crate) fn locate_panel(image: &Screenshot, title: TitleAnchor) -> Result<Hdv
         .ok_or_else(|| Error::Ocr("could not locate the HDV panel boundaries".to_string()))
 }
 
+/// A clipped category can hide the pixels above the footer divider. Confirm
+/// the divider against the fill below it and the transition across the results.
+/// All sample positions are relative to this run's title and sidebar.
+fn shared_footer(
+    image: &Screenshot,
+    left: u32,
+    split: u32,
+    right: u32,
+    y: u32,
+    unit: u32,
+    fill: [u8; 3],
+) -> bool {
+    let below = y + (unit / 4).max(2);
+    let inside = y + unit / 2;
+    if inside >= image.height {
+        return false;
+    }
+    let footer_fill = |x| {
+        [below, inside]
+            .into_iter()
+            .all(|row| color_distance(image.pixel(x, row), fill) <= 24)
+    };
+    let sidebar_step = (split - left) / 8;
+    let mut background = 0;
+    let mut contrast = 0;
+    for column in 1..8 {
+        let x = left + column * sidebar_step;
+        if footer_fill(x) {
+            background += 1;
+            if image.pixel(x, y)[0].saturating_sub(image.pixel(x, below)[0]) >= 10 {
+                contrast += 1;
+            }
+        }
+    }
+    if background < 5 || contrast < 4 {
+        return false;
+    }
+    let result_step = (right - split) / 10;
+    (1..10)
+        .filter(|&column| {
+            let x = split + column * result_step;
+            footer_fill(x)
+                && (0..=3)
+                    .any(|dy| color_distance(image.pixel(x, y - dy), image.pixel(x, below)) >= 25)
+        })
+        .count()
+        >= 7
+}
+
 /// Locate the visible sidebar between its background and footer divider.
 fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u32) -> Option<Rect> {
     let inset = (right - left) / 12;
@@ -615,6 +664,7 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
                 .count();
             divider_probes >= 5
                 && (1..=3).any(|offset| y + offset < image.height && fills_row(y + offset))
+                || shared_footer(image, left, viewport_right, right, y, unit, fill)
         }),
         "sidebar footer",
     )?;
@@ -1045,6 +1095,50 @@ mod tests {
                 bottom: 180
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn clipped_footer_requires_a_shared_transition_at_each_scale() -> Result<()> {
+        for (left, top, scale) in [(20, 20, 1), (190, 110, 2)] {
+            let width = left + 220 * scale;
+            let height = top + 200 * scale;
+            let title = Rect {
+                left: left + 80 * scale,
+                right: left + 120 * scale,
+                top: top + 4 * scale,
+                bottom: top + 14 * scale,
+            };
+            let fixture = |footer: bool| {
+                Screenshot::fixture(width, height, |x, y| {
+                    let outside = [180, 160, 100];
+                    if x < left || y < top || x >= left + 200 * scale || y >= top + 180 * scale {
+                        return outside;
+                    }
+                    if x >= title.left && x < title.right && y >= title.top && y < title.bottom {
+                        return [255, 255, 255];
+                    }
+                    let sidebar = x < left + 62 * scale;
+                    match (y - top) / scale {
+                        0..16 => [110, 110, 140],
+                        16..30 => [36, 38, 57],
+                        // A bright line in the sidebar alone is not the footer.
+                        120..124 | 156..160 if sidebar => [133, 130, 150],
+                        160 if sidebar => [76, 76, 101],
+                        160.. if footer => [58, 61, 88],
+                        _ if sidebar => [58, 61, 88],
+                        _ => [28, 29, 49],
+                    }
+                })
+            };
+            let image = fixture(true);
+            let panel = CachedPanel::new(&image, title, true)?;
+            assert!(
+                panel.results.bottom.abs_diff(top + 160 * scale) <= (title.bottom - title.top) / 4
+            );
+            assert!(panel.observe(&image).is_ok());
+            assert!(CachedPanel::new(&fixture(false), title, true).is_err());
+        }
         Ok(())
     }
 
