@@ -4,7 +4,7 @@ use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
@@ -49,6 +49,22 @@ fn binary(name: &str) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("Missing {name} on PATH")))
 }
 
+/// Names of the running sessions. Zellij fails when there are none, and also lists dead ones.
+fn live_sessions(zellij: &Path) -> io::Result<Vec<String>> {
+    let list = Command::new(zellij)
+        .args(["list-sessions", "--no-formatting"])
+        .output()?;
+    if !list.status.success() {
+        return Ok(Vec::new());
+    }
+    Ok(String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter(|line| !line.contains("(EXITED"))
+        .filter_map(|line| line.split_once(" [Created "))
+        .map(|(name, _)| name.to_owned())
+        .collect())
+}
+
 impl Args {
     /// Reattach only to a session with the same target.
     fn session(&self) -> String {
@@ -77,7 +93,7 @@ impl Args {
     }
 
     /// The installed sniffer launches hdv-scan by name. Pin the launcher sibling first.
-    fn run_here(&self, launcher: &std::path::Path) -> io::Result<Command> {
+    fn run_here(&self, launcher: &Path) -> io::Result<Command> {
         let scanner = launcher.with_file_name("hdv-scan");
         if !scanner.is_file() {
             return Err(io::Error::new(
@@ -124,24 +140,19 @@ impl Args {
         if self.direct {
             return self.run_here(&launcher);
         }
-        let mut zellij = Command::new(binary("zellij")?);
-        let inside = env::var_os("ZELLIJ").is_some();
+        let program = binary("zellij")?;
+        let live = live_sessions(&program)?;
+        let mut zellij = Command::new(program);
+        // A shell can outlive its session and keep the variables that name it.
+        let inside = env::var_os("ZELLIJ").is_some()
+            && env::var("ZELLIJ_SESSION_NAME").is_ok_and(|name| live.contains(&name));
         // Installed builds have distinct Nix paths. Never reattach to another build's pane.
         let mut build = DefaultHasher::new();
         launcher.hash(&mut build);
         let name = format!("{}-{:x}", self.session(), build.finish());
-        if !inside {
-            let list = Command::new(zellij.get_program())
-                .args(["list-sessions", "--short", "--no-formatting"])
-                .output()?;
-            if list.status.success()
-                && String::from_utf8_lossy(&list.stdout)
-                    .lines()
-                    .any(|s| s == name)
-            {
-                zellij.args(["attach", &name]);
-                return Ok(zellij);
-            }
+        if !inside && live.contains(&name) {
+            zellij.args(["attach", &name]);
+            return Ok(zellij);
         }
         let sniffer = self.sniffer_path()?;
         let dir = dirs::runtime_dir()
@@ -155,11 +166,12 @@ impl Args {
             self.layout(&launcher.to_string_lossy(), &sniffer.to_string_lossy()),
         )?;
         if inside {
-            zellij.args(["action", "new-tab", "--name", "HDV"]);
+            zellij.args(["action", "new-tab", "--name", "HDV", "--layout"]);
         } else {
-            zellij.args(["--session", &name]);
+            // With --session, --layout only adds a tab to a session that already exists.
+            zellij.args(["--session", &name, "--new-session-with-layout"]);
         }
-        zellij.arg("--layout").arg(file);
+        zellij.arg(file);
         Ok(zellij)
     }
 }
