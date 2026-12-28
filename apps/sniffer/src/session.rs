@@ -61,12 +61,38 @@ pub(crate) async fn run(args: &Args, options: Options, config: &SupabaseConfig) 
     if options.read.is_some() {
         return Err(Error::Config("Sessions require live capture".into()));
     }
-    let batch = collect(options, output, args.window_id).await?;
-    tokio::task::spawn_blocking(move || sync(&client, &batch)).await?
+    let (batch, status) = collect(options, output, args.window_id).await?;
+    tokio::task::spawn_blocking(move || {
+        finish(&batch, status, |batch, partial| {
+            sync(&client, batch, partial)
+        })
+    })
+    .await?
 }
 
-/// Start the scanner only when libpcap is listening. A failed scan discards the session.
-async fn collect(mut options: Options, output: &str, window_id: Option<u64>) -> Result<Batch> {
+/// Report the scanner failure even when recovery succeeds. Never retry a submission here.
+fn finish(
+    batch: &Batch,
+    status: std::process::ExitStatus,
+    upload: impl FnOnce(&Batch, bool) -> Result<()>,
+) -> Result<()> {
+    let partial = !status.success();
+    if partial {
+        eprintln!("Scanner stopped ({status}). Saving and syncing partial scan.");
+    }
+    upload(batch, partial)?;
+    if partial {
+        return Err(Error::Scan("Partial scan synced. Close any open chart and run hdv-session --resume with the same filters.".into()));
+    }
+    Ok(())
+}
+
+/// Start the scanner only when libpcap is listening. Drain even after a scanner failure.
+async fn collect(
+    mut options: Options,
+    output: &str,
+    window_id: Option<u64>,
+) -> Result<(Batch, std::process::ExitStatus)> {
     let (sender, records) = mpsc::channel();
     let (ready, listening) = mpsc::channel();
     options.records = Some(sender);
@@ -86,27 +112,23 @@ async fn collect(mut options: Options, output: &str, window_id: Option<u64>) -> 
             .kill_on_drop(true)
             .status()
             .await?;
-        if !status.success() {
-            return Err(Error::Config(format!(
-                "Scanner stopped ({status}), no sync"
-            )));
-        }
         // Let the final response reach the capture loop before closing its channel.
         tokio::time::sleep(Duration::from_millis(500)).await;
-        Ok(())
+        Ok::<_, Error>(status)
     };
     let outcome = tokio::select! {
+        biased;
+        _ = tokio::signal::ctrl_c() => Err(Error::Scan("Scan cancelled, no sync".into())),
         result = scan => result,
         result = &mut capture => {
             result??;
             return Err(Error::Config("Capture stopped before scan completion".into()));
         }
-        _ = tokio::signal::ctrl_c() => Err(Error::Config("Scan cancelled, no sync".into())),
     };
     stop.store(true, Ordering::Relaxed);
     capture.await??;
-    outcome?;
-    compact(records)
+    let status = outcome?;
+    Ok((compact(records)?, status))
 }
 
 /// Retain the final observation per item, including unavailable lots.
@@ -299,8 +321,8 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
     Ok(())
 }
 
-/// Persist the finished batch before any network call.
-fn sync(client: &Client, batch: &Batch) -> Result<()> {
+/// Persist the complete or partial batch before any network call.
+fn sync(client: &Client, batch: &Batch, partial: bool) -> Result<()> {
     let dir = dirs::data_dir()
         .ok_or_else(|| Error::Config("Missing data directory".into()))?
         .join("hdv/scans");
@@ -311,10 +333,15 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
         .map(|lot| lot.at)
         .max()
         .unwrap_or_default();
-    let path = dir.join(format!("{stamp}.json"));
+    let (suffix, label) = if partial {
+        (".partial", "Partial scan")
+    } else {
+        ("", "Scan complete")
+    };
+    let path = dir.join(format!("{stamp}{suffix}.json"));
     fs::write(&path, serde_json::to_vec(batch).map_err(io::Error::other)?)?;
     eprintln!(
-        "Scan complete. Saved {} items to {}",
+        "{label}. Saved {} items to {}",
         batch.lots.len(),
         path.display()
     );
@@ -373,7 +400,7 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
         }
     }
     let changes = differences(batch, &remote);
-    let review = dir.join(format!("{stamp}.changes.json"));
+    let review = dir.join(format!("{stamp}{suffix}.changes.json"));
     fs::write(
         &review,
         serde_json::to_vec_pretty(&changes).map_err(io::Error::other)?,
@@ -397,6 +424,38 @@ fn sync(client: &Client, batch: &Batch) -> Result<()> {
 mod tests {
     use super::*;
     use crate::upload::Lot;
+
+    #[cfg(unix)]
+    #[test]
+    fn scanner_failure_syncs_final_lots_once_and_preserves_exit_failure() -> Result<()> {
+        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+        let sample = |price| {
+            Record::Lot(Lot {
+                item: 16513,
+                at: 1,
+                kind: None,
+                prices: vec![price, 1385, 10975, 105_000],
+            })
+        };
+        let batch = compact([sample(149), sample(147)])?;
+        for raw in [0, 256, 9] {
+            let mut calls = 0;
+            let result = finish(&batch, ExitStatus::from_raw(raw), |saved, partial| {
+                calls += 1;
+                assert_eq!(partial, raw != 0);
+                assert_eq!(saved.lots.len(), 1);
+                assert_eq!(saved.lots[0].prices[0], 147);
+                Ok(())
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result.is_err(), raw != 0);
+        }
+        let failed = finish(&batch, ExitStatus::from_raw(256), |_, _| {
+            Err(Error::Config("offline".into()))
+        });
+        assert!(matches!(failed, Err(Error::Config(_))));
+        Ok(())
+    }
 
     #[test]
     fn market_view_preserves_total_and_checks_each_quantity() -> Result<()> {

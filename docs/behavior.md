@@ -33,7 +33,7 @@ on your phone.
 flowchart TD
     A["Press Enter in Zellij"] --> B["Switch to Dofus within five seconds"]
     B --> C["Scan the selected HDV results"]
-    C --> D{"Scan completed with prices?"}
+    C --> D{"Scanner exited with prices and no cancellation?"}
     D -->|No| E["Stop without syncing"]
     D -->|Yes| F["Save locally and upload to Supabase"]
     F --> G["Read Astrub prices and cache results"]
@@ -54,7 +54,7 @@ flowchart TD
    visits items and opens price charts when available. It uses screenshots and
    OCR to navigate. The sniffer collects the lot totals. The session does
    not cycle through every category.
-4. **Save and upload.** After a successful scan the sniffer waits another
+4. **Save and upload.** When the scanner exits, the sniffer waits another
    500 ms for responses, drains capture and keeps the last lot observation
    per item. It saves the batch locally before uploading it to Supabase.
 5. **Compare with Astrub.** Linux checks items queued from the phone first,
@@ -86,10 +86,25 @@ The sniffer skips observations at least an hour old or dated in the future.
 A rejected submission stops further writes. Check the log and rescan for
 fresh prices. The changes file records differences before publication.
 
-If the focus check detects a different window or workspace, scanning stops.
-A cancelled, failed or empty scan skips sync. Return to the Zellij pane and
-press Enter to retry. Once upload starts, a failed Astrub read does not undo
-the upload.
+### Recover an interrupted session
+
+If a chart still appears open, the scanner waits another 250 ms. Only a
+confirmed chart title and close button permit one more click. A persistent
+chart or lost focus stops further input.
+
+When the scanner fails with prices in memory, the running sniffer saves
+`<timestamp>.partial.json` before uploading to Supabase. It compares and
+publishes the observed lots under the same rules as a complete scan. The
+session still exits with an error so the interruption is visible. Ctrl+C
+during capture and empty scans skip sync. This recovery requires the sniffer
+to remain running until it has saved the file.
+
+After a partial sync, close the chart, keep the same filters and run
+`hdv-session --resume` (add `--direct` to skip Zellij). It rewinds and skips
+confirmed charts by item name and category from `visits.jsonl` in the scan
+folder. It retries the interrupted item. Resume does not replay saved prices.
+Use a normal session to start fresh after a cancellation, a failed upload
+or a filter change. Successful completion clears the visit log.
 
 ## Run the local scanner with Cargo
 
