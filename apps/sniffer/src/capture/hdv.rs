@@ -127,13 +127,18 @@ fn typed(fields: &[Field]) -> Vec<(&str, &[Field])> {
 /// items it lists.
 ///
 /// Ankama renames messages and renumbers their fields with game updates, so
-/// this goes by shape alone (see [`price_entries`]); `type_name` is only the
-/// name expected, to report a rename.
-pub(crate) fn prices(fields: &[Field], _type_name: &str) -> Vec<Found<ItemPrices>> {
+/// resource lists are decoded by shape (see [`price_entries`]). The known
+/// equipment message also has repeated per-offer rows with explicit IDs.
+pub(crate) fn prices(fields: &[Field], type_name: &str) -> Vec<Found<ItemPrices>> {
     typed(fields)
         .into_iter()
         .filter_map(|(name, body)| {
-            let items = price_entries(body);
+            let equipment = if name == "csrv" || name == type_name {
+                equipment_price(body)
+            } else {
+                None
+            };
+            let items = equipment.map_or_else(|| price_entries(body), |item| vec![item]);
             (!items.is_empty()).then(|| Found {
                 name: name.to_owned(),
                 items,
@@ -148,9 +153,8 @@ pub(crate) fn prices(fields: &[Field], _type_name: &str) -> Vec<Found<ItemPrices
 /// The body names the item shown, and its type, as plain integers next to
 /// one sub-message per item. An entry is a sub-message with exactly one list
 /// of one to four prices, and holding the item id the body names: that
-/// match and bigger lots never costing less keep other `{ id, [numbers] }`
-/// lists out. Repeated, individually priced offers for a single confirmed
-/// item and type are reduced to its cheapest single-unit offer. When the type
+/// match, each item showing once, and bigger lots never costing less keep
+/// other `{ id, [numbers] }` lists out. When the type
 /// matches too, the larger number is the item id (types are a few hundred
 /// at most).
 fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
@@ -159,8 +163,8 @@ fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
         return Vec::new();
     }
     let entries = read_entries(body, &named);
-    // Resource lists show each item once, and a bigger lot never costs less
-    // in total. Individual equipment offers may instead repeat the same item.
+    // A real resource list shows each item once, and a bigger lot never costs
+    // less in total: anything else is another message that happens to look alike.
     let mut items: Vec<u64> = entries.iter().map(|entry| entry.item).collect();
     items.sort_unstable();
     items.dedup();
@@ -169,40 +173,47 @@ fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
             let on_sale: Vec<u64> = entry.prices.iter().copied().filter(|p| *p > 0).collect();
             on_sale.windows(2).all(|pair| pair[0] <= pair[1])
         });
-    if plausible {
-        entries
-    } else {
-        cheapest_single_offer(body, &entries).into_iter().collect()
-    }
+    if plausible { entries } else { Vec::new() }
 }
 
-/// Reduce repeated single-unit offers only when all entries identify the same
-/// item and type. Never reinterpret repeated multi-lot lists as equipment.
-fn cheapest_single_offer(body: &[Field], entries: &[ItemPrices]) -> Option<ItemPrices> {
-    let first = entries.first()?;
-    let kind = first.kind?;
-    if entries.len() < 2
-        || kind == 0
-        || kind > 1000
-        || body
-            .iter()
-            .filter(|field| matches!(&field.value, Value::Message(..)))
-            .count()
-            != entries.len()
-        || entries.iter().any(|entry| {
-            entry.item != first.item
-                || entry.kind != first.kind
-                || entry.prices.len() != 1
-                || entry.prices[0] == 0
-        })
-    {
-        return None;
+/// Decode the captured equipment shape: body field 3 is the item ID, and
+/// each field 2 offer has a distinct listing ID (1), prices (2), type (3),
+/// optional effects (4), and the same item ID (5). Equipment listings
+/// carry four lot positions even when only the first one can be bought.
+fn equipment_price(body: &[Field]) -> Option<ItemPrices> {
+    let item = varint(body, 3).filter(|id| *id > 0)?;
+    let mut listings = std::collections::BTreeSet::new();
+    let mut kind = None;
+    let mut lowest = None;
+    for field in body.iter().filter(|field| field.number == 2) {
+        let Value::Message(entry, _) = &field.value else {
+            return None;
+        };
+        let listing = varint(entry, 1).filter(|id| *id > 0)?;
+        let category = varint(entry, 3).filter(|id| (1..=1000).contains(id))?;
+        if varint(entry, 5) != Some(item)
+            || !listings.insert(listing)
+            || kind.is_some_and(|previous| previous != category)
+        {
+            return None;
+        }
+        kind = Some(category);
+        // Read the explicit price field, not packed interpretations of effects.
+        let mut fields = entry.iter().filter(|field| field.number == 2);
+        let prices = packed_reading(&fields.next()?.value)?;
+        if fields.next().is_some() {
+            return None;
+        }
+        let price = match prices.as_slice() {
+            [price] | [price, 0, 0, 0] if *price > 0 => *price,
+            _ => return None,
+        };
+        lowest = Some(lowest.map_or(price, |previous: u64| previous.min(price)));
     }
-    let lowest = entries.iter().map(|entry| entry.prices[0]).min()?;
     Some(ItemPrices {
-        item: first.item,
-        kind: first.kind,
-        prices: vec![lowest, 0, 0, 0],
+        item,
+        kind,
+        prices: vec![lowest?, 0, 0, 0],
     })
 }
 
@@ -741,43 +752,81 @@ mod tests {
         assert_eq!(prices(&decode(&any).unwrap(), "kjo"), Vec::new());
     }
 
-    /// Construct a single-unit listing with the item and category in its payload.
-    fn single_offer(price: u64) -> Vec<u8> {
+    /// One offer with the captured equipment fields, including packed effects.
+    fn equipment_offer(listing: u64, item: u64, prices: &[u64]) -> Vec<u8> {
+        let packed: Vec<u8> = prices.iter().copied().flat_map(varint_bytes).collect();
+        let effect = [int_field(2, 137), int_field(8, 174)].concat();
         [
-            int_field(1, 63436),
-            bytes_field(2, &varint_bytes(price)),
-            int_field(3, 11),
-            int_field(5, 16211),
+            int_field(1, listing),
+            bytes_field(2, &packed),
+            int_field(3, 1),
+            bytes_field(4, &effect),
+            int_field(5, item),
+        ]
+        .concat()
+    }
+
+    /// Build a typed price response with repeated offers.
+    fn equipment_response(item: u64, offers: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for offer in offers {
+            body.extend(bytes_field(2, offer));
+        }
+        body.extend(int_field(3, item));
+        [
+            bytes_field(1, b"type.ankama.com/csrv"),
+            bytes_field(2, &body),
         ]
         .concat()
     }
 
     #[test]
-    fn keeps_only_the_cheapest_confirmed_single_unit_offer() {
-        let body = [
-            int_field(1, 11),
-            bytes_field(2, &single_offer(11900)),
-            bytes_field(2, &single_offer(11111)),
-            bytes_field(2, &single_offer(11950)),
-            int_field(3, 16211),
-        ]
-        .concat();
-        let any = [
-            bytes_field(1, b"type.ankama.com/kjo"),
-            bytes_field(2, &body),
-        ]
-        .concat();
+    fn keeps_only_the_cheapest_confirmed_equipment_offer() {
+        let data = equipment_response(
+            10155,
+            &[
+                equipment_offer(127301, 10155, &[65000, 0, 0, 0]),
+                equipment_offer(127302, 10155, &[60000, 0, 0, 0]),
+                equipment_offer(346129, 10155, &[60000, 0, 0, 0]),
+            ],
+        );
         assert_eq!(
-            prices(&decode(&any).unwrap(), "kjo"),
+            prices(&decode(&data).unwrap(), "csrv"),
             vec![Found {
-                name: "kjo".to_owned(),
+                name: "csrv".to_owned(),
                 items: vec![ItemPrices {
-                    item: 16211,
-                    kind: Some(11),
-                    prices: vec![11111, 0, 0, 0]
+                    item: 10155,
+                    kind: Some(1),
+                    prices: vec![60000, 0, 0, 0]
                 }]
             }]
         );
+    }
+
+    #[test]
+    fn does_not_reduce_multi_lot_or_unrelated_entries_to_equipment() {
+        for offers in [
+            [
+                equipment_offer(100, 10155, &[60000, 0, 0, 0]),
+                equipment_offer(101, 10155, &[70000, 700000, 0, 0]),
+            ],
+            [
+                equipment_offer(100, 10155, &[60000, 0, 0, 0]),
+                equipment_offer(101, 10156, &[70000, 0, 0, 0]),
+            ],
+            [
+                equipment_offer(100, 10155, &[60000, 0, 0, 0]),
+                equipment_offer(100, 10155, &[70000, 0, 0, 0]),
+            ],
+        ] {
+            let body = [
+                bytes_field(2, &offers[0]),
+                bytes_field(2, &offers[1]),
+                int_field(3, 10155),
+            ]
+            .concat();
+            assert!(equipment_price(&decode(&body).unwrap()).is_none());
+        }
     }
 
     #[test]
