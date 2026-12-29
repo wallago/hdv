@@ -18,7 +18,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::client::Client;
+pub(crate) use self::client::{AstrubConfig, Client};
 use crate::prelude::*;
 
 /// Environment variable holding the Supabase secret key, when no

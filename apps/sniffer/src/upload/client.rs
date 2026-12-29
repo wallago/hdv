@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use ureq::{
     Agent,
     tls::{Certificate, RootCerts, TlsConfig},
@@ -18,10 +19,10 @@ use super::{Batch, Sink};
 /// How long one upload may take before it counts as failed.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Pause between Astrub requests until it answers "too many requests".
+/// Default pause between Astrub requests, in milliseconds.
 const PAUSE_MS: u64 = 250;
 
-/// Longest pause between Astrub requests, however often it refuses one.
+/// Longest pause that refusals lead to, unless the configured one is longer.
 const MAX_PAUSE_MS: u64 = 2000;
 
 /// How many times one refused Astrub request is sent again.
@@ -32,6 +33,20 @@ const BACKOFF: Duration = Duration::from_secs(5);
 
 /// Longest wait Astrub may ask for before the request counts as failed.
 const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// The `[astrub]` table of the config file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AstrubConfig {
+    /// Milliseconds to wait between two Astrub requests. Defaults to 250.
+    pub(crate) pause_ms: u64,
+}
+
+impl Default for AstrubConfig {
+    fn default() -> Self {
+        Self { pause_ms: PAUSE_MS }
+    }
+}
 
 /// Posts batches to the `ingest` function of a Supabase project, through its
 /// REST API (`/rest/v1/rpc/ingest`).
@@ -94,6 +109,12 @@ impl Client {
 }
 
 impl Client {
+    /// The same client, waiting `config.pause_ms` between Astrub requests.
+    pub(crate) fn with_astrub(mut self, config: &AstrubConfig) -> Self {
+        self.pause_ms = AtomicU64::new(config.pause_ms);
+        self
+    }
+
     /// Read public prices without attaching any database credentials.
     pub(crate) fn history(&self, item: u64) -> Result<serde_json::Value, String> {
         let url = format!("https://www.astrub.net/api/history.php?server_id=3&item_id={item}");
@@ -118,8 +139,8 @@ impl Client {
                 return Self::json(response);
             }
             let pause = self.pause_ms.load(Ordering::Relaxed);
-            self.pause_ms
-                .store((pause * 2).min(MAX_PAUSE_MS), Ordering::Relaxed);
+            let slower = (pause.max(PAUSE_MS) * 2).min(MAX_PAUSE_MS).max(pause);
+            self.pause_ms.store(slower, Ordering::Relaxed);
             let wait = response
                 .headers()
                 .get("retry-after")
@@ -368,6 +389,23 @@ mod tests {
         assert_eq!(client.post_observation(&url, &body), Ok(()));
         assert_eq!(server.join().unwrap_or_default(), vec![body.to_string(); 3]);
         assert_eq!(client.pause_ms.load(Ordering::Relaxed), PAUSE_MS * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_never_shortens_the_configured_pause() -> std::io::Result<()> {
+        for (pause_ms, slower) in [(0, PAUSE_MS * 2), (1500, MAX_PAUSE_MS), (5000, 5000)] {
+            let (url, server) = serve(vec![REFUSED; 1])?;
+            let client = Client {
+                backoff: Duration::ZERO,
+                ..Client::new(&url, "private-key").with_astrub(&AstrubConfig { pause_ms })
+            };
+            assert_eq!(client.pause_ms.load(Ordering::Relaxed), pause_ms);
+            // The retry finds the server gone; only the pause matters here.
+            let _ = client.post_observation(&url, &serde_json::json!({}));
+            let _ = server.join();
+            assert_eq!(client.pause_ms.load(Ordering::Relaxed), slower);
+        }
         Ok(())
     }
 
