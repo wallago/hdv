@@ -34,13 +34,34 @@ interface Start {
   pulling: boolean | null;
 }
 
+/** Whether anything from `target` up to `root` is scrolled down, so a pull should scroll it back. */
+function scrolled(target: EventTarget, root: Element): boolean {
+  let element = target instanceof Element ? target : null;
+  while (element && element !== root) {
+    if (element.scrollTop > 0) {
+      return true;
+    }
+    element = element.parentElement;
+  }
+  return false;
+}
+
 /**
  * Pages side by side: swipe between them, or tap their tabs. With
  * `onRefresh`, pulling a page down from its top refreshes, as phone apps do:
  * a spinner drops under the header and follows the finger, and past a point,
  * letting go refreshes. A sideways swipe or a scroll is left alone.
+ * `children` sit above the tabs, and can be pulled down too.
  */
-export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => Promise<unknown> }) {
+export function Pager({
+  pages,
+  onRefresh,
+  children,
+}: {
+  pages: Page[];
+  onRefresh?: () => Promise<unknown>;
+  children?: ReactNode;
+}) {
   const [current, setCurrent] = useState(0);
   const [pull, setPull] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -62,7 +83,7 @@ export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => P
       !refreshing &&
       touch &&
       event.touches.length === 1 &&
-      event.currentTarget.scrollTop <= 0
+      !scrolled(event.target, event.currentTarget)
         ? { x: touch.clientX, y: touch.clientY, pulling: null }
         : null;
   };
@@ -127,7 +148,13 @@ export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => P
   };
 
   return (
-    <>
+    <div
+      className="pull-area"
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchEnd}
+    >
       {onRefresh && (
         <>
           <div className={spinnerClass} style={spinner} aria-hidden="true">
@@ -140,6 +167,7 @@ export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => P
           </span>
         </>
       )}
+      {children}
       <div className="tabs" role="tablist">
         {pages.map((page, index) => (
           <button
@@ -164,15 +192,11 @@ export function Pager({ pages, onRefresh }: { pages: Page[]; onRefresh?: () => P
             key={page.title}
             id={`page-${index}`}
             aria-labelledby={`tab-${index}`}
-            onTouchStart={onTouchStart}
-            onTouchMove={onTouchMove}
-            onTouchEnd={onTouchEnd}
-            onTouchCancel={onTouchEnd}
           >
             <div className="content">{page.content}</div>
           </div>
         ))}
       </div>
-    </>
+    </div>
   );
 }

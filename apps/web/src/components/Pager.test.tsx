@@ -45,6 +45,27 @@ test("refreshes on a long pull down from the top of a page", async () => {
   await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
 });
 
+test("refreshes on a pull from what sits above the pages, unless that is scrolled", () => {
+  let refreshed = 0;
+  render(
+    <Pager
+      onRefresh={async () => {
+        refreshed += 1;
+      }}
+      pages={[{ title: "Crafts", content: <p>Buy list</p> }]}
+    >
+      <section aria-label="Settings">
+        <p>Wallet</p>
+      </section>
+    </Pager>,
+  );
+  screen.getByRole("region", { name: "Settings" }).scrollTop = 40;
+  drag(screen.getByText("Wallet"), 200, 40, 0, 200);
+  expect(refreshed).toBe(0);
+  drag(screen.getByRole("tab", { name: "Crafts" }), 200, 100, 0, 200);
+  expect(refreshed).toBe(1);
+});
+
 test("leaves a short pull, a scroll up and a sideways swipe alone", () => {
   let refreshed = 0;
   render(

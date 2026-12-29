@@ -39,6 +39,25 @@ export function App({ backend, names }: { backend?: Backend; names?: NameLookup 
   );
 }
 
+/** A time of day, with the date in front when it isn't today. */
+function clock(time: number, seconds = false): string {
+  const at = new Date(time);
+  const day = at.toDateString() === new Date().toDateString() ? "" : `${at.toLocaleDateString()} `;
+  const two = (value: number) => String(value).padStart(2, "0");
+  const minutes = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  return `${day}${minutes}${seconds ? `:${two(at.getSeconds())}` : ""}`;
+}
+
+/** When the latest price in `snapshot` was seen, by a scan or on Astrub. */
+function newestPrice(snapshot: Snapshot | null): string {
+  const times = [
+    ...(snapshot?.local ?? []).map((row) => Date.parse(row.seen_at)),
+    ...(snapshot?.checks ?? []).map((row) => Date.parse(row.recorded_at ?? "")),
+  ].filter(Number.isFinite);
+  const latest = times.reduce((a, b) => Math.max(a, b), 0);
+  return latest ? clock(latest) : "none";
+}
+
 function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
   const [profile, setProfile] = useState(savedChoice);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -46,6 +65,7 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(Date.now);
+  const [checked, setChecked] = useState(0);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const request = useRef(0);
   const refresh = useCallback(async () => {
@@ -55,6 +75,7 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
       if (token !== request.current) return;
       setSnapshot(data);
       setNow(Date.now());
+      setChecked(Date.now());
       setError(false);
     } catch {
       if (token === request.current) setError(true);
@@ -98,6 +119,7 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
     () => calculate(rows, recipes, profile, budget, !verifiedOnly),
     [rows, recipes, profile, budget, verifiedOnly],
   );
+  const newest = useMemo(() => newestPrice(snapshot), [snapshot]);
   const message = error
     ? "Could not load scans. Pull down to retry."
     : !snapshot
@@ -108,7 +130,62 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
           ? "No kamas available. Check wallet and reserve."
           : null;
   return (
-    <>
+    <Pager
+      onRefresh={refresh}
+      pages={[
+        {
+          title: "Crafts",
+          content: (
+            <>
+              {notice && <p role="status">{notice}</p>}
+              {!Object.keys(jobs).length ? (
+                <p className="empty">
+                  Add profession levels in Player settings to load your recipes.
+                </p>
+              ) : message ? (
+                <p>{message}</p>
+              ) : (
+                <Offers
+                  names={names}
+                  deals={result.crafts}
+                  counts={result.stats.crafts}
+                  kind="crafts"
+                  verifiedOnly={verifiedOnly}
+                />
+              )}
+            </>
+          ),
+        },
+        {
+          title: "Split lots",
+          content: message ? (
+            <p>{message}</p>
+          ) : (
+            <Offers
+              names={names}
+              deals={result.splits}
+              counts={result.stats.splits}
+              kind="splits"
+              verifiedOnly={verifiedOnly}
+            />
+          ),
+        },
+        {
+          title: "Verify",
+          content: error ? (
+            <p>{message}</p>
+          ) : (
+            <Verify
+              rows={rows}
+              checks={snapshot?.checks ?? []}
+              missing={result.missing}
+              names={names}
+              request={api.requestCheck}
+            />
+          ),
+        },
+      ]}
+    >
       <Settings
         profile={profile}
         onChange={(value) => {
@@ -127,64 +204,10 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
       {snapshot && !error && (
         <p className="coverage">
           {result.stats.lots} usable lot prices · {result.stats.items} items
+          <br />
+          Checked at {clock(checked, true)} · newest price {newest}
         </p>
       )}
-      <Pager
-        onRefresh={refresh}
-        pages={[
-          {
-            title: "Crafts",
-            content: (
-              <>
-                {notice && <p role="status">{notice}</p>}
-                {!Object.keys(jobs).length ? (
-                  <p className="empty">
-                    Add profession levels in Player settings to load your recipes.
-                  </p>
-                ) : message ? (
-                  <p>{message}</p>
-                ) : (
-                  <Offers
-                    names={names}
-                    deals={result.crafts}
-                    counts={result.stats.crafts}
-                    kind="crafts"
-                    verifiedOnly={verifiedOnly}
-                  />
-                )}
-              </>
-            ),
-          },
-          {
-            title: "Split lots",
-            content: message ? (
-              <p>{message}</p>
-            ) : (
-              <Offers
-                names={names}
-                deals={result.splits}
-                counts={result.stats.splits}
-                kind="splits"
-                verifiedOnly={verifiedOnly}
-              />
-            ),
-          },
-          {
-            title: "Verify",
-            content: error ? (
-              <p>{message}</p>
-            ) : (
-              <Verify
-                rows={rows}
-                checks={snapshot?.checks ?? []}
-                missing={result.missing}
-                names={names}
-                request={api.requestCheck}
-              />
-            ),
-          },
-        ]}
-      />
-    </>
+    </Pager>
   );
 }

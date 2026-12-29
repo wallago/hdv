@@ -179,10 +179,28 @@ options. Each row is an alternative, so buying several can exceed your budget.
 - **Verify** ranks missing item IDs by how many recipes they affect. A missing
   ×1 price for the finished product also blocks a craft.
 
+Sales count at today's cheapest price or the item's average over the last week, whichever is
+lower. Today's cheapest listing is often above what people pay. A price over 1.5 times that
+average is left out.
+
 The fee is 2% of each listing total, rounded down separately. Net profit is
 sale revenue minus purchases and fees. ROI is net profit divided by purchases.
-Only positive results within budget appear, verified first, then sorted by net profit and ROI.
-The app does not estimate demand, time to sell or relisting costs.
+Only positive results within budget appear, best net profit per day first. Between equals,
+verified options win.
+
+**How fast it sells** comes from the price chart Linux reads in game: the units the whole HDV
+sold per day over the 7 full days before that reading. The app counts on 1 in 5 of those sales
+being yours, as other sellers compete for the same buyers.
+
+| Label | Time to sell every unit |
+| --- | --- |
+| Sells fast | A day or less. |
+| Sells steadily | 1 to 7 days. |
+| Slow to sell | Over 7 days. |
+| Sale speed unknown | No chart read in the last week. Ranked as if it took 7 days. |
+
+The chart counts units, not lot sizes, so it cannot tell how many buyers want lots of 1.
+The app does not estimate relisting costs.
 
 ### Example from a past scan
 
