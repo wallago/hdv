@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.11 - 2026-12-29
+
+### 🚀 Features
+
+- *(web)* Filter crafts by profession  by @wallago in [#67](https://github.com/wallago/hdv/pull/67)
+
+### 🐛 Bug Fixes
+
+- *(web)* Tell apart missing prices from crafts nobody buys  by @wallago in [#66](https://github.com/wallago/hdv/pull/66)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.10...v0.1.11
+
 ## 0.1.10 - 2026-12-29
 
 ### 🚀 Features
