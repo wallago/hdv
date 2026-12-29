@@ -148,8 +148,9 @@ pub(crate) fn prices(fields: &[Field], _type_name: &str) -> Vec<Found<ItemPrices
 /// The body names the item shown, and its type, as plain integers next to
 /// one sub-message per item. An entry is a sub-message with exactly one list
 /// of one to four prices, and holding the item id the body names: that
-/// match, each item showing once, and bigger lots never costing less, keep
-/// other `{ id, [numbers] }` lists out. When the type
+/// match and bigger lots never costing less keep other `{ id, [numbers] }`
+/// lists out. Repeated, individually priced offers for a single confirmed
+/// item and type are reduced to its cheapest single-unit offer. When the type
 /// matches too, the larger number is the item id (types are a few hundred
 /// at most).
 fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
@@ -158,8 +159,8 @@ fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
         return Vec::new();
     }
     let entries = read_entries(body, &named);
-    // A real list shows each item once, and a bigger lot never costs less in
-    // total: anything else is another message that happens to look alike.
+    // Resource lists show each item once, and a bigger lot never costs less
+    // in total. Individual equipment offers may instead repeat the same item.
     let mut items: Vec<u64> = entries.iter().map(|entry| entry.item).collect();
     items.sort_unstable();
     items.dedup();
@@ -168,7 +169,41 @@ fn price_entries(body: &[Field]) -> Vec<ItemPrices> {
             let on_sale: Vec<u64> = entry.prices.iter().copied().filter(|p| *p > 0).collect();
             on_sale.windows(2).all(|pair| pair[0] <= pair[1])
         });
-    if plausible { entries } else { Vec::new() }
+    if plausible {
+        entries
+    } else {
+        cheapest_single_offer(body, &entries).into_iter().collect()
+    }
+}
+
+/// Reduce repeated single-unit offers only when all entries identify the same
+/// item and type. Never reinterpret repeated multi-lot lists as equipment.
+fn cheapest_single_offer(body: &[Field], entries: &[ItemPrices]) -> Option<ItemPrices> {
+    let first = entries.first()?;
+    let kind = first.kind?;
+    if entries.len() < 2
+        || kind == 0
+        || kind > 1000
+        || body
+            .iter()
+            .filter(|field| matches!(&field.value, Value::Message(..)))
+            .count()
+            != entries.len()
+        || entries.iter().any(|entry| {
+            entry.item != first.item
+                || entry.kind != first.kind
+                || entry.prices.len() != 1
+                || entry.prices[0] == 0
+        })
+    {
+        return None;
+    }
+    let lowest = entries.iter().map(|entry| entry.prices[0]).min()?;
+    Some(ItemPrices {
+        item: first.item,
+        kind: first.kind,
+        prices: vec![lowest, 0, 0, 0],
+    })
 }
 
 /// The entries of `body` that look like an item's prices, the item being
@@ -704,6 +739,45 @@ mod tests {
         ]
         .concat();
         assert_eq!(prices(&decode(&any).unwrap(), "kjo"), Vec::new());
+    }
+
+    /// Construct a single-unit listing with the item and category in its payload.
+    fn single_offer(price: u64) -> Vec<u8> {
+        [
+            int_field(1, 63436),
+            bytes_field(2, &varint_bytes(price)),
+            int_field(3, 11),
+            int_field(5, 16211),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn keeps_only_the_cheapest_confirmed_single_unit_offer() {
+        let body = [
+            int_field(1, 11),
+            bytes_field(2, &single_offer(11900)),
+            bytes_field(2, &single_offer(11111)),
+            bytes_field(2, &single_offer(11950)),
+            int_field(3, 16211),
+        ]
+        .concat();
+        let any = [
+            bytes_field(1, b"type.ankama.com/kjo"),
+            bytes_field(2, &body),
+        ]
+        .concat();
+        assert_eq!(
+            prices(&decode(&any).unwrap(), "kjo"),
+            vec![Found {
+                name: "kjo".to_owned(),
+                items: vec![ItemPrices {
+                    item: 16211,
+                    kind: Some(11),
+                    prices: vec![11111, 0, 0, 0]
+                }]
+            }]
+        );
     }
 
     #[test]
