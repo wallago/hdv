@@ -14,9 +14,9 @@ export interface Backend {
 /** Looks an item's name up by id; resolves to `null` when unknown. */
 export type NameLookup = (itemId: number) => Promise<string | null>;
 
-/** Kamas the way the game writes them: `1 234 567`. */
+/** Kamas the way the game writes them: `1.234.567`. */
 export function kamas(value: number): string {
   return Math.round(value)
     .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 }

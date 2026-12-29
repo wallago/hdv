@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBackend } from "./backend";
 import { ItemName } from "./components/ItemName";
-import { Offers, Verify } from "./components/Offers";
+import { MoneyInput } from "./components/MoneyInput";
+import { Offers } from "./components/Offers";
 import { Pager } from "./components/Pager";
 import { ProfessionFilter } from "./components/ProfessionFilter";
 import { Settings, saveChoice, savedChoice } from "./components/Settings";
@@ -128,8 +129,10 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
   }, [jobs]);
   const budget = availableBudget(profile);
   const [sort, setSort] = useState("Daily profit");
-  const [cap, setCap] = useState("");
-  const maximum = cap ? Math.max(0, Math.min(budget, Number(cap))) : budget;
+  function updateProfile(value: typeof profile) {
+    saveChoice(value);
+    setProfile(value);
+  }
   function ordered(deals: Deal[]) {
     const list = [...deals];
     if (sort === "Net profit") return list.sort((a, b) => b.profit - a.profit);
@@ -141,17 +144,17 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
   }
   const rows = useMemo(() => (snapshot ? evidence(snapshot, now) : []), [snapshot, now]);
   const result = useMemo(
-    () => calculate(rows, recipes, profile, maximum, !verifiedOnly),
-    [rows, recipes, profile, maximum, verifiedOnly],
+    () => calculate(rows, recipes, profile, budget, !verifiedOnly),
+    [rows, recipes, profile, budget, verifiedOnly],
   );
   // A profession taken out of the settings no longer filters anything.
   const job = picked && jobs[picked] ? picked : null;
-  // Only the Crafts page is filtered: Verify keeps every missing price.
+  // Only the Crafts page is filtered.
   const crafts = useMemo(() => {
     if (!job) return result;
     const own = recipes.filter((recipe) => recipe.job === job);
-    return calculate(rows, own, profile, maximum, !verifiedOnly);
-  }, [result, job, rows, recipes, profile, maximum, verifiedOnly]);
+    return calculate(rows, own, profile, budget, !verifiedOnly);
+  }, [result, job, rows, recipes, profile, budget, verifiedOnly]);
   const newest = useMemo(() => newestPrice(snapshot), [snapshot]);
   const message = error
     ? "Could not load scans. Pull down to retry."
@@ -193,7 +196,7 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
                   <article>
                     <small>
                       {top.recipe?.job ?? "Split lot"} ·{" "}
-                      {top.verified ? "Verified" : "Check prices in game"}
+                      {top.verified ? <span className="ok">Verified</span> : "Check prices in game"}
                     </small>
                     <h3>
                       {top.recipe?.name ?? <ItemName itemId={top.sale.item_id} lookup={names} />} ·{" "}
@@ -222,19 +225,24 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
                         <div className="purchase" key={`${offer.item_id}/${offer.lot_size}`}>
                           Buy {count} × {offer.lot_size}{" "}
                           <ItemName itemId={offer.item_id} lookup={names} /> at {kamas(offer.price)}{" "}
-                          K per lot · {offer.status}
+                          K per lot ·{" "}
+                          <span className={offer.status === "Verified" ? "ok" : ""}>
+                            {offer.status}
+                          </span>
                         </div>
                       ))}
                       <p>
                         List {top.listings} × {top.sale.lot_size} at {kamas(top.price)} K each ·{" "}
-                        {top.sale.status}
+                        <span className={top.sale.status === "Verified" ? "ok" : ""}>
+                          {top.sale.status}
+                        </span>
                       </p>
                       <small>Fees {kamas(top.fee)} K · Assumes every listing sells.</small>
                     </details>
                   </article>
                 </section>
               ) : (
-                <p>No eligible opportunity. Check filters and missing prices in Verify.</p>
+                <p>No eligible opportunity. Check your filters or refresh market prices.</p>
               )}
               <h2>Market coverage</h2>
               {snapshot && !error && (
@@ -300,52 +308,25 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
             />
           ),
         },
-        {
-          title: "Verify",
-          content: error ? (
-            <p>{message}</p>
-          ) : (
-            <Verify
-              rows={rows}
-              checks={snapshot?.checks ?? []}
-              missing={result.missing}
-              names={names}
-              request={api.requestCheck}
-            />
-          ),
-        },
-        {
-          title: "Profile",
-          content: (
-            <Settings
-              profile={profile}
-              onChange={(value) => {
-                saveChoice(value);
-                setProfile(value);
-              }}
-            />
-          ),
-        },
+        { title: "Profile", content: <Settings profile={profile} onChange={updateProfile} /> },
       ]}
     >
       <div className="controls">
-        <select
-          aria-label="Sort opportunities"
-          value={sort}
-          onChange={(e) => setSort(e.target.value)}
-        >
-          {["Daily profit", "Net profit", "Sale time", "ROI", "Capital"].map((value) => (
-            <option key={value}>{value}</option>
-          ))}
-        </select>
-        <input
-          aria-label="Maximum capital"
-          placeholder="Max K"
-          type="number"
-          min="0"
-          inputMode="numeric"
-          value={cap}
-          onChange={(e) => setCap(e.target.value)}
+        <div className="sort">
+          <select
+            aria-label="Sort opportunities"
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+          >
+            {["Daily profit", "Net profit", "Sale time", "ROI", "Capital"].map((value) => (
+              <option key={value}>{value}</option>
+            ))}
+          </select>
+        </div>
+        <MoneyInput
+          label="Wallet"
+          amount={profile.wallet}
+          onAmount={(wallet) => updateProfile({ ...profile, wallet })}
         />
         <label className="include">
           <input

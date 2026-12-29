@@ -1,6 +1,5 @@
 import { useState } from "react";
-import type { Observation } from "../checks";
-import { type Deal, demand, type Missing, type Offer, speed } from "../market";
+import { type Deal, demand, type Offer, speed } from "../market";
 import { kamas, type NameLookup } from "../moves";
 import { ItemName } from "./ItemName";
 
@@ -100,8 +99,8 @@ export function Offers({
         {counts.incomplete > 0 && (
           <p className="hint">
             {kind === "crafts"
-              ? `Missing ingredient or ×1 sale prices for ${counts.incomplete} ${counts.incomplete === 1 ? "recipe" : "recipes"}. Open Verify to find them.`
-              : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}. Check other sizes in Verify.`}
+              ? `Missing ingredient or ×1 sale prices for ${counts.incomplete} ${counts.incomplete === 1 ? "recipe" : "recipes"}.`
+              : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}.`}
           </p>
         )}
         {counts.untrusted > 0 && (
@@ -122,7 +121,7 @@ export function Offers({
             <p>
               {kind === "crafts"
                 ? "No recipes to compare yet. Check your profession levels and recipe availability."
-                : "No usable prices. Scan items or request Astrub prices in Verify."}
+                : "No usable prices. Run a new scan."}
             </p>
           )}
           {verifiedOnly && (
@@ -138,7 +137,7 @@ export function Offers({
               <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
                 <small>
                   {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
-                  {verified ? "Verified" : <em>{toCheck(deal)}</em>}
+                  {verified ? <span className="ok">Verified</span> : <em>{toCheck(deal)}</em>}
                 </small>
                 <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
                 <div className="metrics">
@@ -195,138 +194,6 @@ export function Offers({
             </button>
           )}
         </>
-      )}
-    </section>
-  );
-}
-
-export function Verify({
-  rows,
-  checks,
-  missing,
-  names,
-  request,
-}: {
-  rows: Offer[];
-  checks: Observation[];
-  missing: Missing[];
-  names: NameLookup;
-  request: (id: number) => Promise<void>;
-}) {
-  const [limit, setLimit] = useState(15);
-  const [results, setResults] = useState<Record<number, string>>({});
-  const counts = new Map(missing.map((entry) => [entry.id, entry]));
-  const ids = [
-    ...new Set([
-      ...counts.keys(),
-      ...checks.filter((row) => row.source === "manual").map((row) => row.item_id),
-      ...rows.filter((row) => row.status !== "Verified").map((row) => row.item_id),
-    ]),
-  ];
-  const [query, setQuery] = useState("");
-  const term = query.trim().toLowerCase();
-  const matches = term
-    ? /^\d{1,9}$/.test(term)
-      ? [Number(term)]
-      : [...new Set([...ids, ...rows.map((row) => row.item_id)])].filter((id) =>
-          localStorage.getItem(`item-name:${id}`)?.toLowerCase().includes(term),
-        )
-    : ids;
-  const shown = matches.slice(0, limit);
-  async function queue(id: number) {
-    let message = "Queued for the next completed scan";
-    try {
-      await request(id);
-    } catch {
-      message = "Unable to queue. Try again.";
-    }
-    setResults((previous) => ({ ...previous, [id]: message }));
-  }
-  return (
-    <section className="offers">
-      <p className="hint">
-        Items that complete the most recipes on their own come first. The selling price needs a ×1
-        listing.
-      </p>
-      <input
-        aria-label="Item name or ID"
-        placeholder="Name in cache or item ID"
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setLimit(15);
-        }}
-      />
-      {term && !matches.length && <p>No cached match. Try an item ID.</p>}
-      {shown.map((id) => (
-        <article key={id}>
-          <small>
-            #{id} · unlocks {counts.get(id)?.unlocks ?? 0} recipes alone ·{" "}
-            {counts.get(id)?.recipes ?? 0} affected
-          </small>
-          <h3>
-            <ItemName itemId={id} lookup={names} />
-          </h3>
-          {rows
-            .filter((row) => row.item_id === id)
-            .map((row) => (
-              <div className="purchase" key={key(row)}>
-                <strong>
-                  ×{row.lot_size} · {row.status}
-                </strong>
-                <small>
-                  HDV{" "}
-                  {row.scan
-                    ? `${kamas(row.scan.price)} K · ${new Date(row.scan.seen_at).toLocaleString()}`
-                    : "—"}
-                  {!row.usable && " · excluded from calculations"}
-                </small>
-                <small>
-                  Astrub {row.remote?.price ? kamas(row.remote.price) : "—"} K ·{" "}
-                  {row.remote?.recorded_at
-                    ? new Date(row.remote.recorded_at).toLocaleString()
-                    : "Unknown date"}
-                </small>
-                {row.manual?.price && (
-                  <small>Manual · {kamas(row.manual.price)} K · unverified</small>
-                )}
-              </div>
-            ))}
-          {checks
-            .filter(
-              (check) =>
-                check.item_id === id &&
-                check.price &&
-                !rows.some((row) => row.item_id === id && row.lot_size === check.lot_size),
-            )
-            .map((check) => (
-              <div className="purchase" key={check.source + check.lot_size}>
-                ×{check.lot_size} · {check.source} · {kamas(check.price ?? 0)} K · unverified
-                <small>
-                  No recent scan ·{" "}
-                  {check.recorded_at
-                    ? new Date(check.recorded_at).toLocaleString()
-                    : "Unknown date"}
-                </small>
-              </div>
-            ))}
-          <button className="chip" type="button" disabled={!id} onClick={() => void queue(id)}>
-            Check Astrub
-          </button>
-          <small role="status">{results[id]}</small>
-          <details>
-            <summary>Manual Linux command</summary>
-            <code>hdv-sniffer --manual {id} LOT TOTAL</code>
-            <p>
-              Replace LOT with 1, 10, 100 or 1000 and TOTAL with the full price. Rescan to verify.
-            </p>
-          </details>
-        </article>
-      ))}
-      {matches.length > limit && (
-        <button className="chip" type="button" onClick={() => setLimit(limit + 15)}>
-          Show more
-        </button>
       )}
     </section>
   );
