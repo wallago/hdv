@@ -166,7 +166,7 @@ test("each option says how fast it sells", async () => {
     return render(<App backend={api} names={names} />);
   };
   let app = show(2);
-  expect(await screen.findByText("To avoid")).toBeTruthy();
+  expect(await screen.findByText("Warning")).toBeTruthy();
   expect(screen.getByText(/about 25 days/)).toBeTruthy();
   expect(screen.getByText(/2 bought per day/)).toBeTruthy();
   app.unmount();

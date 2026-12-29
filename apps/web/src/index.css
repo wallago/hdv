@@ -575,10 +575,10 @@ div.balance > span,
 [data-demand="Fast"] {
   color: #79d6a3;
 }
-[data-demand="Bof"] {
+[data-demand="OK"] {
   color: #e8bd70;
 }
-[data-demand="To avoid"] {
+[data-demand="Warning"] {
   color: #ffac73;
 }
 [data-demand="Forbidden"] {

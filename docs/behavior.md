@@ -199,8 +199,8 @@ being yours, as other sellers compete for the same buyers.
 | --- | --- |
 | Very fast | More than 1,000 |
 | Fast | 100 through 1,000 |
-| Bof | 10 to under 100 |
-| To avoid | 1 to under 10 |
+| OK | 10 to under 100 |
+| Warning | 1 to under 10 |
 | Forbidden | Under 1 |
 | Unknown | No recent sales volume |
 

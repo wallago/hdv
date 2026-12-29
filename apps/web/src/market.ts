@@ -349,7 +349,7 @@ export function demand(units: number | null) {
   if (units === null) return "Unknown";
   if (units > 1000) return "Very fast";
   if (units >= 100) return "Fast";
-  if (units >= 10) return "Bof";
-  if (units >= 1) return "To avoid";
+  if (units >= 10) return "OK";
+  if (units >= 1) return "Warning";
   return "Forbidden";
 }
