@@ -283,7 +283,7 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
             }
             accepted.push(change);
             submitted += 1;
-            std::thread::sleep(Duration::from_secs(1));
+            client.pause();
         }
         if !accepted.is_empty() {
             let rows = {
@@ -293,7 +293,7 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
                     accepted.len()
                 ));
                 let result = check(client, item)?;
-                std::thread::sleep(Duration::from_secs(1));
+                client.pause();
                 result
             };
             for change in accepted {
@@ -383,7 +383,7 @@ fn sync(client: &Client, batch: &Batch, partial: bool) -> Result<()> {
                 ids.len()
             ));
             let result = check(client, item);
-            std::thread::sleep(Duration::from_secs(1));
+            client.pause();
             result
         };
         match result {

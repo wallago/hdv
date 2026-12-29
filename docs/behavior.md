@@ -58,9 +58,11 @@ flowchart TD
    500 ms for responses, drains capture and keeps the last lot observation
    per item. It saves the batch locally before uploading it to Supabase.
 5. **Compare with Astrub.** Linux checks items queued from the phone first,
-   then the remaining scanned items. It waits one second between requests
-   and stops after three failures. The phone reads the cached results from
-   Supabase. A refresh during this step may show partial results.
+   then the remaining scanned items. It waits 250 ms between requests
+   and stops after three failures. When Astrub answers "too many requests", it
+   waits, retries up to three times and slows down for the rest of the run. The
+   phone reads the cached results from Supabase. A refresh during this step may
+   show partial results.
 
 6. **Publish on Draconiros when enabled.** After all reads succeed, the
    sniffer submits changed or missing positive totals from this live scan
