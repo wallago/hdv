@@ -46,7 +46,9 @@ test("checks level, costs and output without historical sales", () => {
   expect(
     calculate(evidence(snapshot, now), [recipe], emptyProfile, 500000, false).crafts,
   ).toHaveLength(0);
-  expect(calc({ ...snapshot, local: local.slice(0, 2) }).missing).toEqual([[44, 1]]);
+  expect(calc({ ...snapshot, local: local.slice(0, 2) }).missing).toEqual([
+    { id: 44, recipes: 1, unlocks: 1 },
+  ]);
 });
 test("one fresh lot cannot verify a stale one", () => {
   const stale = {
@@ -146,6 +148,29 @@ test("leaves out sales far above the chart average, or with no chart", () => {
   expect(calc(troll).splits).toHaveLength(0);
   expect(calc({ ...snapshot, averages: [] }).splits).toHaveLength(0);
   expect(calc({ ...snapshot, averages: [] }).crafts).toHaveLength(0);
+});
+
+test("counts a craft nobody pays for apart from missing prices", () => {
+  for (const chart of [[], [{ item_id: 44, price: 100 }]]) {
+    const result = calc({ ...snapshot, averages: chart });
+    expect(result.stats.crafts).toMatchObject({ untrusted: 1, incomplete: 0 });
+    expect(result.missing).toEqual([]);
+  }
+});
+test("lists first the items that complete a recipe on their own", () => {
+  const needs = (id: number, ...parts: number[]) => ({
+    ...recipe,
+    id,
+    ingredients: parts.map((part) => ({ id: part, quantity: 1 })),
+  });
+  const recipes = [needs(44, 7), needs(50, 8), needs(51, 8)];
+  const { missing } = calculate(evidence(snapshot, now), recipes, profile, 500000, false);
+  expect(missing).toEqual([
+    { id: 7, recipes: 1, unlocks: 1 },
+    { id: 8, recipes: 2, unlocks: 0 },
+    { id: 50, recipes: 1, unlocks: 0 },
+    { id: 51, recipes: 1, unlocks: 0 },
+  ]);
 });
 
 test("ranks by profit per day, so a slow seller drops below a smaller fast one", () => {
