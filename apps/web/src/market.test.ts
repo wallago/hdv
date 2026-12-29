@@ -46,7 +46,9 @@ test("checks level, costs and output without historical sales", () => {
   expect(
     calculate(evidence(snapshot, now), [recipe], emptyProfile, 500000, false).crafts,
   ).toHaveLength(0);
-  expect(calc({ ...snapshot, local: local.slice(0, 2) }).missing).toEqual([[44, 1]]);
+  expect(calc({ ...snapshot, local: local.slice(0, 2) }).missing).toEqual([
+    { id: 44, recipes: 1, unlocks: 1 },
+  ]);
 });
 test("one fresh lot cannot verify a stale one", () => {
   const stale = {
@@ -148,8 +150,31 @@ test("leaves out sales far above the chart average, or with no chart", () => {
   expect(calc({ ...snapshot, averages: [] }).crafts).toHaveLength(0);
 });
 
+test("counts a craft nobody pays for apart from missing prices", () => {
+  for (const chart of [[], [{ item_id: 44, price: 100 }]]) {
+    const result = calc({ ...snapshot, averages: chart });
+    expect(result.stats.crafts).toMatchObject({ untrusted: 1, incomplete: 0 });
+    expect(result.missing).toEqual([]);
+  }
+});
+test("lists first the items that complete a recipe on their own", () => {
+  const needs = (id: number, ...parts: number[]) => ({
+    ...recipe,
+    id,
+    ingredients: parts.map((part) => ({ id: part, quantity: 1 })),
+  });
+  const recipes = [needs(44, 7), needs(50, 8), needs(51, 8)];
+  const { missing } = calculate(evidence(snapshot, now), recipes, profile, 500000, false);
+  expect(missing).toEqual([
+    { id: 7, recipes: 1, unlocks: 1 },
+    { id: 8, recipes: 2, unlocks: 0 },
+    { id: 50, recipes: 1, unlocks: 0 },
+    { id: 51, recipes: 1, unlocks: 0 },
+  ]);
+});
+
 test("ranks by profit per day, so a slow seller drops below a smaller fast one", () => {
-  const rows = [lot(1, 1, 100), lot(1, 1000, 15000), lot(2, 1, 400), lot(2, 100, 20000)];
+  const rows = [lot(1, 100, 10000), lot(1, 1000, 15000), lot(2, 10, 4000), lot(2, 100, 20000)];
   const market = (slow: number | null) =>
     calc(
       {
@@ -206,4 +231,16 @@ test("sells at the weekly average when today's price is above it", () => {
   const low = [{ item_id: 44, price: 11000 }];
   expect(calc(thin, 500000, true).crafts).toHaveLength(1);
   expect(calc({ ...thin, averages: low }, 500000, true).crafts).toHaveLength(0);
+});
+
+test("splits only into ten listings and never skips a missing lot size", () => {
+  const rows = [lot(1, 1, 100), lot(1, 10, 800), lot(1, 100, 6000), lot(1, 1000, 40000)];
+  const compare = (local: Lot[]) =>
+    calc({ local, checks: [], averages: [{ item_id: 1, price: 100 }] }, 500000, true);
+  const deals = compare(rows).splits;
+  expect(deals.map((d) => d.sale.lot_size).sort((a, b) => a - b)).toEqual([1, 10, 100]);
+  expect(deals.every((d) => d.listings === 10)).toBe(true);
+  const gap = compare(rows.filter((row) => row.lot_size === 1 || row.lot_size === 1000));
+  expect(gap.splits).toHaveLength(0);
+  expect(gap.stats.splits.incomplete).toBe(1);
 });

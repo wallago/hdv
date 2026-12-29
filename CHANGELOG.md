@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.1.11 - 2026-12-29
+
+### 🚀 Features
+
+- *(web)* Filter crafts by profession  by @wallago in [#67](https://github.com/wallago/hdv/pull/67)
+
+### 🐛 Bug Fixes
+
+- *(web)* Tell apart missing prices from crafts nobody buys  by @wallago in [#66](https://github.com/wallago/hdv/pull/66)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.10...v0.1.11
+
+## 0.1.10 - 2026-12-29
+
+### 🚀 Features
+
+- *(web)* Show sale speed, realistic prices and which prices to check  by @wallago in [#60](https://github.com/wallago/hdv/pull/60)
+
+### 🐛 Bug Fixes
+
+- *(web)* Refresh on a pull from anywhere and show when prices were checked  by @wallago in [#61](https://github.com/wallago/hdv/pull/61)
+- *(scanner)* Start hdv-session when no Zellij session is running  by @wallago in [#57](https://github.com/wallago/hdv/pull/57)
+- *(scanner)* Adapt HDV footer detection and recover interrupted scans  by @wallago in [#58](https://github.com/wallago/hdv/pull/58)
+- *(sniffer)* Read consumable prices next to their effects  by @wallago in [#53](https://github.com/wallago/hdv/pull/53)
+- *(web)* Cap sale prices at 1.5x the item's chart average  by @wallago in [#52](https://github.com/wallago/hdv/pull/52)
+
+### ⚡ Performance
+
+- *(sniffer)* Shorten the pause between Astrub requests  by @wallago in [#59](https://github.com/wallago/hdv/pull/59)
+- *(scanner)* Shorten click waits and configure scroll timing and distance  by @wallago in [#54](https://github.com/wallago/hdv/pull/54)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.9...v0.1.10
+
 ## 0.1.9 - 2026-12-21
 
 ### 🚀 Features

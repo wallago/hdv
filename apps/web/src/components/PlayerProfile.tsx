@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { kamas } from "../moves";
 import { type Profile, professions } from "../profile";
+import { MoneyInput } from "./MoneyInput";
 
 export function PlayerProfile({
   profile,
@@ -10,9 +11,17 @@ export function PlayerProfile({
   onSave: (profile: Profile) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<{ base: number | null; value: number | null } | null>(null);
+  const wallet = draft && draft.base === profile.wallet ? draft.value : profile.wallet;
+  const [reserve, setReserve] = useState<number | null>(profile.reserve);
+  function toggle() {
+    setDraft(null);
+    setReserve(profile.reserve);
+    setOpen(!open);
+  }
   return (
     <div className="profile">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" aria-expanded={open} onClick={toggle}>
         Player settings {open ? "−" : "+"}
         <span>
           {profile.level !== null && `Lv. ${profile.level} · `}
@@ -29,36 +38,26 @@ export function PlayerProfile({
               if (fields.get(name)) jobs[name] = Number(fields.get(name));
             }
             onSave({
-              wallet: fields.get("wallet") ? Number(fields.get("wallet")) : null,
-              reserve: Number(fields.get("reserve")),
+              wallet,
+              reserve: reserve ?? 0,
               level: fields.get("level") ? Number(fields.get("level")) : null,
               jobs,
             });
             setOpen(false);
           }}
         >
-          <label>
+          <label htmlFor="profile-wallet">
             Wallet (kamas)
-            <input
-              name="wallet"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={Number.MAX_SAFE_INTEGER}
-              defaultValue={profile.wallet ?? ""}
+            <MoneyInput
+              id="profile-wallet"
+              amount={wallet}
+              onAmount={(value) => setDraft({ base: profile.wallet, value })}
               required
             />
           </label>
-          <label>
+          <label htmlFor="profile-reserve">
             Keep aside
-            <input
-              name="reserve"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={Number.MAX_SAFE_INTEGER}
-              defaultValue={profile.reserve}
-            />
+            <MoneyInput id="profile-reserve" amount={reserve} onAmount={setReserve} />
           </label>
           <p>Available to invest is your wallet minus the amount you keep aside.</p>
           <label>
