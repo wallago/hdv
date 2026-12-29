@@ -63,6 +63,7 @@
             rust-analyzer
             git-cliff
             gh
+            qrencode
             cargo-edit
             grim
             tesseract

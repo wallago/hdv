@@ -61,3 +61,8 @@ apk-publish:
     gh release create "android-test-${sha:0:12}" "$out"/*.apk "$out"/*.apk.sha256 \
         --repo "$repo" --target "$sha" --prerelease --latest=false \
         --title "HDV Android test · ${sha:0:12}" --notes "Signed ARM64 test build of $sha."
+
+# Scan a QR code to preview the web UI on a phone over trusted Wi-Fi.
+[group('dev')]
+live HOST="":
+    just web::live {{quote(HOST)}}

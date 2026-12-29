@@ -51,3 +51,8 @@ fmt-check: install
 lint: install
     pnpm exec biome lint --error-on-warnings
     cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+# Serve the live phone preview on one LAN address.
+[group('dev')]
+live HOST="": install
+    node live.mjs {{quote(HOST)}}

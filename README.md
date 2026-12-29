@@ -49,6 +49,20 @@ The tag starts `cd.yml`, which attaches the binaries to the release.
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
 
+## Live phone preview
+
+Run `just live` from the default Nix dev shell. Scan the terminal QR code
+with your phone on the same trusted Wi-Fi. Save a React or CSS edit to see
+it update in the browser. Stop the server with Ctrl+C.
+
+If the wrong adapter is selected, pass the computer's Wi-Fi IPv4 address,
+for example `just live 192.168.1.42`. Vite starts at TCP port 5173 and prints
+the actual URL if the port is busy. The phone must be able to reach that port.
+
+This serves the development UI over HTTP with the regular backend. Use only
+on a trusted private network. The browser has separate login and profile
+storage from the APK. Native Android behavior still needs an APK.
+
 ## Test on Android
 
 From the repository root in the default dev shell, run `just apk`. It enters
