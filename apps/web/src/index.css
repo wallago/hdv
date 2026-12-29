@@ -88,6 +88,14 @@ main.single {
   width: 100%;
 }
 
+/* Everything under the header: pulling any of it down refreshes */
+.pull-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* Page tabs, under the header */
 .tabs {
   flex: none;

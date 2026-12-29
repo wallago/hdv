@@ -40,7 +40,10 @@ function fake(signed = true): Backend {
   };
 }
 beforeEach(() => localStorage.clear());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 test("sign-in, current listings and sign-out", async () => {
   render(<App backend={fake(false)} names={names} />);
   fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "me@example.com" } });
@@ -50,6 +53,20 @@ test("sign-in, current listings and sign-out", async () => {
   expect(screen.queryByText("Best move")).toBeNull();
   fireEvent.click(screen.getByText("Sign out"));
   expect(await screen.findByLabelText("Email")).toBeTruthy();
+});
+test("a refresh that finds the same prices still shows when it last checked", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 29, 10, 54, 36) });
+  const api = fake();
+  const snapshot = await api.snapshot();
+  api.snapshot = async () => snapshot;
+  render(<App backend={api} names={names} />);
+  expect(await screen.findByText(/Checked at 10:54:36 · newest price 10:54/)).toBeTruthy();
+  vi.setSystemTime(new Date(2026, 11, 29, 10, 56, 42));
+  const page = screen.getByRole("tabpanel", { name: "Crafts" });
+  fireEvent.touchStart(page, { touches: [{ clientX: 200, clientY: 100 }] });
+  fireEvent.touchMove(page, { touches: [{ clientX: 200, clientY: 300 }] });
+  fireEvent.touchEnd(page, { touches: [] });
+  expect(await screen.findByText(/Checked at 10:56:42 · newest price 10:54/)).toBeTruthy();
 });
 test("wallet replaces legacy budget and verified-only mode filters estimates", async () => {
   localStorage.setItem(
