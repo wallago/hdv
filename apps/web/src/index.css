@@ -254,6 +254,26 @@ input {
   opacity: 0.6;
 }
 
+/* Every fold-out, on any page: an arrow set apart from its label. */
+summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary::before {
+  content: "";
+  flex: none;
+  border-block: 5px solid transparent;
+  border-left: 8px solid currentColor;
+}
+details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 /* Player settings */
 .settings {
   flex: none;
@@ -588,27 +608,11 @@ div.balance > span,
   padding: 16px 16px 6px;
 }
 .offers details summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  list-style: none;
   min-height: 44px;
   cursor: pointer;
   padding: 10px 0;
   color: var(--accent);
   font-size: 14px;
-}
-.offers details summary::-webkit-details-marker {
-  display: none;
-}
-.offers details summary::before {
-  content: "";
-  flex: none;
-  border-block: 5px solid transparent;
-  border-left: 8px solid currentColor;
-}
-.offers details[open] > summary::before {
-  transform: rotate(90deg);
 }
 .featured details summary {
   border-top: 1px solid var(--accent-bis);
