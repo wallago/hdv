@@ -1,5 +1,7 @@
 //! Main application.
 
+mod checkpoint;
+
 use std::{collections::HashSet, time::Duration};
 
 use crate::{args::Args, config::Config, prelude::*, scan};
@@ -133,6 +135,7 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     let region = panel.results;
     let mut items = Vec::new();
     let mut visited = HashSet::new();
+    let mut checkpoint = checkpoint::Visits::start(&mut visited)?;
     let mut unverified = HashSet::new();
     let mut complete = false;
     let mut chart_cache = None;
@@ -162,6 +165,11 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
             )
             .await?;
             if confirmed {
+                if item.chart_visited
+                    && let Some(file) = &mut checkpoint
+                {
+                    file.record(&key)?;
+                }
                 visited.insert(key);
             } else {
                 unverified.insert(key);
@@ -192,6 +200,9 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
         ));
     }
     interface.game.check()?;
+    if let Some(file) = checkpoint {
+        file.finish()?;
+    }
     for item in items {
         let chart = if unverified.contains(&item.visit_key()) {
             "item detail unverified"
@@ -386,25 +397,68 @@ async fn visit_item_chart(
         }
         close_target
     };
+    close_chart(interface, panel, chart_cache.as_ref(), close_target).await?;
+    Ok(true)
+}
+
+/// Recheck a slow close before retrying once. Never click an unconfirmed target.
+async fn close_chart(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    chart: Option<&scan::items::CachedChart>,
+    close_target: scan::pointer::Target,
+) -> Result<()> {
+    let args = interface.args;
     click_chart_target(interface, close_target.point, close_target.pixels).await?;
     tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
 
-    if let Some(saved) = chart_cache.as_ref()
+    if let Some(saved) = chart
         && matches!(saved.header_disappeared(&args.capture_tool).await, Ok(true))
     {
-        return Ok(true);
+        return Ok(());
     }
-    let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
-    let live_hdv = scan::hdv::Screenshot::decode(&png)?;
-    if let Some(saved) = chart_cache.as_ref()
-        && saved.matches(&live_hdv)?
-    {
-        return Err(Error::Ocr(
-            "the market chart remained open after clicking its close button".to_string(),
-        ));
+    confirm_close(
+        async || {
+            interface.game.check()?;
+            let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
+            let image = scan::hdv::Screenshot::decode(&png)?;
+            if let Some(saved) = chart
+                && saved.matches(&image)?
+            {
+                return Ok(false);
+            }
+            panel.observe(&image)?;
+            Ok(true)
+        },
+        async || click_chart_target(interface, close_target.point, close_target.pixels).await,
+    )
+    .await
+}
+
+/// A failed observation aborts without another click. A slow animation gets
+/// one extra frame before the close target can be clicked again.
+async fn confirm_close(
+    mut closed: impl AsyncFnMut() -> Result<bool>,
+    retry: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    if closed().await? {
+        return Ok(());
     }
-    panel.observe(&live_hdv)?;
-    Ok(true)
+    let settle = Duration::from_millis(250);
+    tokio::time::sleep(settle).await;
+    if closed().await? {
+        return Ok(());
+    }
+    tracing::warn!("Market chart still open after 250 ms, retrying confirmed close button");
+    retry().await?;
+    tokio::time::sleep(settle).await;
+    if closed().await? {
+        Ok(())
+    } else {
+        Err(Error::Ocr(
+            "Market chart remained open after the close retry".into(),
+        ))
+    }
 }
 
 /// Sends one click to a confirmed chart control.
@@ -580,5 +634,41 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
         .map_err(|error| Error::Input(format!("Wayland click task failed: {error}")))??;
         tokio::time::sleep(Duration::from_millis(250)).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn only_retry_a_chart_that_is_still_confirmed() {
+        for (closed_after, retries, success) in
+            [(1, 0, true), (2, 0, true), (3, 1, true), (4, 1, false)]
+        {
+            let mut observed = 0;
+            let mut clicks = 0;
+            let result = confirm_close(
+                async || {
+                    observed += 1;
+                    Ok(observed == closed_after)
+                },
+                async || {
+                    clicks += 1;
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!((clicks, result.is_ok()), (retries, success));
+        }
+        let mut clicked = false;
+        let result = confirm_close(
+            async || Err(Error::Input("focus lost".into())),
+            async || {
+                clicked = true;
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result.is_err() && !clicked);
     }
 }
