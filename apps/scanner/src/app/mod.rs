@@ -314,8 +314,13 @@ async fn visit_item(
         let button =
             scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
                 .await?;
-        let scan::items::ChartButton::Confirmed(point) = button else {
-            continue;
+        let point = match button {
+            scan::items::ChartButton::NoPrice => {
+                tracing::info!(item = %item.name, "Price unavailable. Skipping chart");
+                return Ok(true);
+            }
+            scan::items::ChartButton::Confirmed(point) => point,
+            scan::items::ChartButton::Unconfirmed => continue,
         };
         detail_seen = true;
         let Some(point) = point else {

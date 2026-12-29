@@ -196,6 +196,8 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
 pub(crate) enum ChartButton {
     /// The price row was confirmed, with or without a chart button.
     Confirmed(Option<(u32, u32)>),
+    /// OCR explicitly reports that the average price is unavailable.
+    NoPrice,
     /// The price row could not be recognized.
     Unconfirmed,
 }
@@ -299,6 +301,9 @@ async fn find_button(
     *cache = None;
     let crop = image.grayscale_crop(detail)?;
     let result = ocr::recognize(program, language, &crop).await?;
+    if unavailable_price(&result.lines) {
+        return Ok(ChartButton::NoPrice);
+    }
     let Some(price) = price_label(&result.lines, detail) else {
         return Ok(ChartButton::Unconfirmed);
     };
@@ -377,6 +382,24 @@ fn kama_before_graph((x, y): (u32, u32), span: u32, pixel: impl Fn(u32, u32) -> 
         }
     }
     gold >= span * span / 6
+}
+
+/// Accept only an explicit missing value, never a blank OCR result or a numeric price.
+/// Whitespace may be missing between words in Tesseract's output.
+fn unavailable_price(lines: &[OcrLine]) -> bool {
+    lines.iter().any(|line| {
+        let compact: String = normalize(&line.text)
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        let Some(value) = compact.strip_prefix("prixmoyen") else {
+            return false;
+        };
+        matches!(
+            value.trim_start_matches(':'),
+            "-" | "--" | "–" | "—" | "n/a" | "indisponible" | "nondisponible"
+        )
+    })
 }
 
 /// Locates the `Prix moyen` label independently of the price amount.
@@ -786,6 +809,32 @@ mod tests {
         let both = cross_score(10, 10, arm, |x, y| x == y || x + y == 20);
         assert!(one < 3 * arm);
         assert!(both >= 3 * arm);
+    }
+
+    #[test]
+    fn recognizes_explicitly_missing_prices_only() {
+        for text in [
+            "Prix moyen : -",
+            "Prixmoyen:--",
+            "Prix moyen : —",
+            "Prix moyen : N/A",
+            "Prix moyen : Indisponible",
+            "Prix moyen : non disponible",
+        ] {
+            assert!(unavailable_price(&[line(text, 20, 40)]), "{text}");
+        }
+        for text in [
+            "",
+            "Prix moyen :",
+            "Prix moyen : 0",
+            "Prixmoyen:2164",
+            "Prix moyen : 31 107",
+            "Prix moyen : - 12",
+            "Autre prix : -",
+        ] {
+            assert!(!unavailable_price(&[line(text, 20, 40)]), "{text}");
+        }
+        assert!(!unavailable_price(&[]));
     }
 
     #[test]
