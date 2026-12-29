@@ -450,6 +450,15 @@ input {
   font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
+.speed small {
+  display: block;
+}
+.speed.fast strong {
+  color: var(--accent);
+}
+.speed.slow strong {
+  color: var(--warn);
+}
 .net,
 .offers details summary {
   color: var(--accent);

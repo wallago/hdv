@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Observation } from "../checks";
-import type { Deal, Offer } from "../market";
+import { type Deal, type Offer, speed } from "../market";
 import { kamas, type NameLookup } from "../moves";
 import { ItemName } from "./ItemName";
 
@@ -12,6 +12,29 @@ function quote(offer: Offer) {
   const hours = Math.floor(offer.age / 3600000);
   const age = hours < 1 ? "<1h" : hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
   return `${offer.source} · ${age} old${offer.status === "Mismatch" ? " · prices disagree" : ""}`;
+}
+
+const speeds = {
+  fast: "Sells fast",
+  medium: "Sells steadily",
+  slow: "Slow to sell",
+  unknown: "Sale speed unknown",
+};
+
+/** Whether people buy the item, and how long this deal takes to sell. */
+function SaleSpeed({ deal: { days, sale } }: { deal: Deal }) {
+  const pace = speed(days);
+  const label = speeds[pace];
+  if (days === null) return <p className="speed">{label} · open its price chart in game</p>;
+  const sold = sale.soldPerDay ?? 0;
+  const wait =
+    days <= 1 ? "under a day" : days > 60 ? "over 2 months" : `about ${Math.ceil(days)} days`;
+  return (
+    <p className={`speed ${pace}`}>
+      <strong>{label}</strong> · {wait} for all of it
+      <small>{sold < 1 ? "Less than 1" : kamas(sold)} bought per day on the whole HDV</small>
+    </p>
+  );
 }
 
 export function Offers({
@@ -63,11 +86,12 @@ export function Offers({
         <>
           <p className="hint">
             Estimates use saved prices up to 7 days old. Confirm stock and price before buying.
-            Profit requires every lot to sell.
+            Profit requires every lot to sell. Best profit per day comes first, counting on 1 in 5
+            of the item's daily sales being yours.
           </p>
-          {deals
-            .slice(0, limit)
-            .map(({ recipe, sale, profit, buys, cost, fee, listings, roi, verified }) => (
+          {deals.slice(0, limit).map((deal) => {
+            const { recipe, sale, profit, buys, cost, fee, listings, roi, verified } = deal;
+            return (
               <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
                 <small>
                   {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
@@ -93,6 +117,7 @@ export function Offers({
                     Net profit<strong className="net">+{kamas(profit)} K</strong>
                   </div>
                 </div>
+                <SaleSpeed deal={deal} />
                 <p>
                   List {listings} × lot of {sale.lot_size} at {kamas(sale.price)} K each ·{" "}
                   {(roi * 100).toFixed(1)}% ROI
@@ -114,7 +139,8 @@ export function Offers({
                   ))}
                 </details>
               </article>
-            ))}
+            );
+          })}
           {deals.length > limit && (
             <button type="button" className="chip" onClick={() => setLimit(limit + 15)}>
               Show more

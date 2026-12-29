@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { buy, calculate, evidence, type Lot, type Recipe, type Snapshot } from "./market";
+import { buy, calculate, evidence, type Lot, type Recipe, type Snapshot, speed } from "./market";
 import { availableBudget, emptyProfile, readProfile } from "./profile";
 
 const now = Date.parse("2026-12-18T16:30:00+01:00");
@@ -146,4 +146,43 @@ test("leaves out sales far above the chart average, or with no chart", () => {
   expect(calc(troll).splits).toHaveLength(0);
   expect(calc({ ...snapshot, averages: [] }).splits).toHaveLength(0);
   expect(calc({ ...snapshot, averages: [] }).crafts).toHaveLength(0);
+});
+
+test("ranks by profit per day, so a slow seller drops below a smaller fast one", () => {
+  const rows = [lot(1, 1, 100), lot(1, 1000, 15000), lot(2, 1, 400), lot(2, 100, 20000)];
+  const market = (slow: number | null) =>
+    calc(
+      {
+        local: rows,
+        checks: [],
+        averages: [
+          { item_id: 1, price: 100, sold_per_day: slow },
+          { item_id: 2, price: 400, sold_per_day: 5000 },
+        ],
+      },
+      500000,
+      true,
+    ).splits;
+  const deals = market(250);
+  expect(deals.map((d) => [d.sale.item_id, d.profit, d.days])).toEqual([
+    [2, 19200, 0.1],
+    [1, 83000, 20],
+  ]);
+  // The same item wins once enough people buy it.
+  expect(market(5000)[0]?.sale.item_id).toBe(1);
+  // No chart to tell: unknown, not slow.
+  expect(market(null).find((d) => d.sale.item_id === 1)?.days).toBeNull();
+  // Nobody bought any all week: last, and still a number to sort by.
+  expect(market(0).at(-1)).toMatchObject({ sale: { item_id: 1 }, days: Number.POSITIVE_INFINITY });
+});
+test("names the sale speed from the days to sell", () => {
+  expect([0.1, 1, 1.1, 7, 7.1, Number.POSITIVE_INFINITY, null].map(speed)).toEqual([
+    "fast",
+    "fast",
+    "medium",
+    "medium",
+    "slow",
+    "slow",
+    "unknown",
+  ]);
 });

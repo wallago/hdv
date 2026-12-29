@@ -134,3 +134,27 @@ test("Astrub-only estimates identify older prices and explain filtered results",
   fireEvent.click(screen.getByLabelText(/Verified prices only/));
   expect(await screen.findByText(/No usable prices/)).toBeTruthy();
 });
+
+test("each option says how fast it sells", async () => {
+  localStorage.setItem("hdv.choice", JSON.stringify({ profile: { wallet: 500000, reserve: 0 } }));
+  const api = fake();
+  const { local, checks } = await api.snapshot();
+  const show = (sold_per_day: number | null) => {
+    api.snapshot = async () => ({
+      local,
+      checks,
+      averages: [{ item_id: 1, price: 80, sold_per_day }],
+    });
+    return render(<App backend={api} names={names} />);
+  };
+  let app = show(2);
+  expect(await screen.findByText("Slow to sell")).toBeTruthy();
+  expect(screen.getByText(/about 25 days/)).toBeTruthy();
+  expect(screen.getByText(/2 bought per day/)).toBeTruthy();
+  app.unmount();
+  app = show(1000);
+  expect(await screen.findByText("Sells fast")).toBeTruthy();
+  app.unmount();
+  show(null);
+  expect(await screen.findByText(/Sale speed unknown/)).toBeTruthy();
+});

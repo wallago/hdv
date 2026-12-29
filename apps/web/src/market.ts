@@ -10,8 +10,11 @@ export interface Lot {
 export interface Snapshot {
   local: Lot[];
   checks: Observation[];
-  /** Each item's average unit price over its last 7 chart days. */
-  averages: { item_id: number; price: number }[];
+  /**
+   * Each item's average unit price over its last 7 chart days, and the units
+   * the whole HDV sells per day (null or absent when no recent chart tells).
+   */
+  averages: { item_id: number; price: number; sold_per_day?: number | null }[];
 }
 export type Job = keyof Profile["jobs"];
 export interface Recipe {
@@ -105,13 +108,26 @@ export async function catalogue(job: Job, level: number, signal: AbortSignal): P
 const DAY = 86_400_000;
 /** A sale priced over this many times the item's chart average won't sell. */
 const MAX_OVER_AVERAGE = 1.5;
+/** The part of an item's daily sales you can hope for, next to other sellers. */
+const SALES_SHARE = 0.2;
+/** Days to assume when ranking an item whose sales are unknown. */
+const UNKNOWN_DAYS = 7;
+
+export type Speed = "fast" | "medium" | "slow" | "unknown";
+
+/** How fast a deal sells, from the days its units need. */
+export function speed(days: number | null): Speed {
+  if (days === null) return "unknown";
+  if (days <= 1) return "fast";
+  return days <= 7 ? "medium" : "slow";
+}
 
 export function evidence(snapshot: Snapshot, now: number) {
   const local = new Map(snapshot.local.map((lot) => [`${lot.item_id}/${lot.lot_size}`, lot]));
   const index = new Map(
     snapshot.checks.map((row) => [`${row.item_id}/${row.lot_size}/${row.source}`, row]),
   );
-  const averages = new Map((snapshot.averages ?? []).map((row) => [row.item_id, row.price]));
+  const averages = new Map((snapshot.averages ?? []).map((row) => [row.item_id, row]));
   const keys = new Set(local.keys());
   for (const row of snapshot.checks) {
     if (row.source === "astrub" && row.price) keys.add(`${row.item_id}/${row.lot_size}`);
@@ -138,6 +154,7 @@ export function evidence(snapshot: Snapshot, now: number) {
       Number.isSafeInteger(price) &&
       price > 0 &&
       (!manual || Date.parse(manual.recorded_at ?? "") < Date.parse(seen_at));
+    const chart = averages.get(scan?.item_id ?? remote?.item_id ?? 0);
     const status = scan
       ? assess({ seen_at: scan.seen_at, lot_price: scan.price }, remote, manual, now)
       : "Unverified";
@@ -153,7 +170,8 @@ export function evidence(snapshot: Snapshot, now: number) {
       age,
       usable,
       status,
-      average: averages.get(scan?.item_id ?? remote?.item_id ?? 0),
+      average: chart?.price,
+      soldPerDay: chart?.sold_per_day ?? null,
     };
   });
 }
@@ -173,6 +191,8 @@ export interface Deal extends Basket {
   profit: number;
   roi: number;
   verified: boolean;
+  /** Days for every unit to sell at your share of sales; null when unknown. */
+  days: number | null;
   recipe?: Recipe;
 }
 
@@ -243,7 +263,12 @@ export function calculate(
     }
     const verified =
       sale.status === "Verified" && basket.buys.every((b) => b.offer.status === "Verified");
-    const deal = { ...basket, sale, listings, fee, profit, verified, roi: profit / basket.cost };
+    const days =
+      sale.soldPerDay === null
+        ? null
+        : (listings * sale.lot_size) / (sale.soldPerDay * SALES_SHARE);
+    const roi = profit / basket.cost;
+    const deal = { ...basket, sale, listings, fee, profit, verified, days, roi };
     if (recipe) crafts.push({ ...deal, recipe });
     else splits.push(deal);
   }
@@ -276,8 +301,14 @@ export function calculate(
     if (absent.size) stats.crafts.incomplete++;
     for (const id of absent) missing.set(id, (missing.get(id) ?? 0) + 1);
   }
+  // Profit per day until it has all sold. Under a day counts as one, so that
+  // tiny instant sales don't outrank real profit.
+  const perDay = (deal: Deal) => deal.profit / Math.max(1, deal.days ?? UNKNOWN_DAYS);
   const rank = (a: Deal, b: Deal) =>
-    Number(b.verified) - Number(a.verified) || b.profit - a.profit || b.roi - a.roi;
+    perDay(b) - perDay(a) ||
+    Number(b.verified) - Number(a.verified) ||
+    b.profit - a.profit ||
+    b.roi - a.roi;
   return {
     stats,
     crafts: crafts.sort(rank),
