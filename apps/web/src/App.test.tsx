@@ -79,7 +79,7 @@ test("wallet replaces legacy budget and verified-only mode filters estimates", a
   fireEvent.click((await screen.findAllByText("Check Astrub"))[0] as HTMLElement);
   expect(await screen.findByText(/Queued/)).toBeTruthy();
   expect(api.requestCheck).toHaveBeenCalledWith(1);
-  expect(screen.getByText(/400 000 K/)).toBeTruthy();
+  expect(screen.getByText(/400 000 K available/)).toBeTruthy();
   expect(screen.queryByLabelText("Kamas to invest")).toBeNull();
   expect(await screen.findByText("+290 K")).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Verified prices only/));
@@ -122,7 +122,7 @@ test("loads recipes for saved profession, respects wallet reserve and persists l
   fireEvent.click(await screen.findByRole("button", { name: /Player settings/ }));
   expect((screen.getByLabelText("Character level") as HTMLInputElement).value).toBe("85");
   expect((screen.getByLabelText("Forgeron") as HTMLInputElement).value).toBe("7");
-  expect(screen.getByText(/450 000 K/)).toBeTruthy();
+  expect(screen.getByText(/450 000 K available/)).toBeTruthy();
 });
 
 test("Astrub-only estimates identify older prices and explain filtered results", async () => {
@@ -166,12 +166,12 @@ test("each option says how fast it sells", async () => {
     return render(<App backend={api} names={names} />);
   };
   let app = show(2);
-  expect(await screen.findByText("Slow to sell")).toBeTruthy();
+  expect(await screen.findByText("To avoid")).toBeTruthy();
   expect(screen.getByText(/about 25 days/)).toBeTruthy();
   expect(screen.getByText(/2 bought per day/)).toBeTruthy();
   app.unmount();
   app = show(1000);
-  expect(await screen.findByText("Sells fast")).toBeTruthy();
+  expect(await screen.findByText("Fast")).toBeTruthy();
   app.unmount();
   show(null);
   expect(await screen.findByText(/Sale speed unknown/)).toBeTruthy();
@@ -276,4 +276,26 @@ test("crafts can be narrowed to one profession", async () => {
   pick("");
   expect(screen.getByText("Test sword")).toBeTruthy();
   expect(screen.getByText("Test bread")).toBeTruthy();
+});
+
+test("overview respects the capital limit including fees and avoids rare sales", async () => {
+  localStorage.setItem("hdv.choice", JSON.stringify({ profile: { wallet: 500000 } }));
+  const api = fake();
+  const snapshot = await api.snapshot();
+  const app = render(<App backend={api} names={names} />);
+  expect(await screen.findByRole("tab", { name: "Overview", selected: true })).toBeTruthy();
+  expect(await screen.findByText("+290 K net")).toBeTruthy();
+  const cap = screen.getByLabelText("Maximum capital");
+  fireEvent.change(cap, { target: { value: "509" } });
+  expect(screen.queryByText("+290 K net")).toBeNull();
+  fireEvent.change(cap, { target: { value: "510" } });
+  expect(screen.getByText("+290 K net")).toBeTruthy();
+  app.unmount();
+  api.snapshot = async () => ({
+    ...snapshot,
+    averages: [{ item_id: 1, price: 80, sold_per_day: 0.5 }],
+  });
+  render(<App backend={api} names={names} />);
+  expect(await screen.findByText("Forbidden")).toBeTruthy();
+  expect(screen.queryByText("+290 K net")).toBeNull();
 });

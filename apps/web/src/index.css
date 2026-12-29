@@ -1,11 +1,10 @@
-/* Palette and base layout from wallago/todo's and wallago/skimmer's web apps, so all three look alike. */
 :root {
-  --bg: #191a1b;
-  --panel: #202223;
-  --accent: #4be374;
-  --accent-bis: #163521;
-  --text: #cfe9d4;
-  --muted: #678070;
+  --bg: #101317;
+  --panel: #1b2027;
+  --accent: #e8bd70;
+  --accent-bis: #323943;
+  --text: #f3f5f7;
+  --muted: #a9b2c0;
   --warn: #ffbe3c;
   --info: #5aa0ff;
   --error: #eb5757;
@@ -96,7 +95,7 @@ main.single {
   flex-direction: column;
 }
 
-/* Page tabs, under the header */
+/* Keep navigation within thumb reach. */
 .tabs {
   flex: none;
   display: flex;
@@ -167,7 +166,7 @@ ul {
 }
 
 .hint {
-  margin: 20px 0;
+  margin: 8px 0;
   font-size: 13px;
   color: var(--muted);
 }
@@ -184,7 +183,7 @@ ul {
 .coverage {
   text-align: center;
   font-size: 13px;
-  color: #b3c4b8;
+  color: var(--muted);
   margin: 0 12px 8px;
 }
 
@@ -349,7 +348,7 @@ input {
 }
 
 .settings {
-  max-height: 60dvh;
+  max-height: none;
   overflow-y: auto;
 }
 .settings input {
@@ -459,7 +458,7 @@ input {
 .hint {
   display: block;
   font-size: 13px;
-  color: #b3c4b8;
+  color: var(--muted);
 }
 .offers .ok {
   color: var(--accent);
@@ -482,12 +481,6 @@ input {
 .speed small {
   display: block;
 }
-.speed.fast strong {
-  color: var(--accent);
-}
-.speed.slow strong {
-  color: var(--warn);
-}
 .net,
 .offers details summary {
   color: var(--accent);
@@ -498,5 +491,136 @@ input {
 }
 .purchase {
   padding: 10px 0;
-  border-top: 1px solid #35443b;
+  border-top: 1px solid var(--accent-bis);
+}
+
+header .title {
+  color: var(--accent);
+}
+.tabs {
+  order: 1;
+  padding: 6px 4px max(6px, env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--accent-bis);
+}
+.tab {
+  min-height: 48px;
+  font-size: clamp(11px, 3.3vw, 15px);
+  border: 0;
+  padding: 4px 1px;
+  border-radius: 10px;
+}
+.tab.on {
+  background: #e8bd701a;
+  font-weight: 650;
+}
+.controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 10px 14px;
+  margin: auto;
+  width: 100%;
+  max-width: 720px;
+}
+.controls select,
+.controls input:not([type="checkbox"]) {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--accent-bis);
+  padding: 6px;
+  font: inherit;
+  font-size: 14px;
+  min-width: 0;
+  margin: 0;
+  border-radius: 9px;
+}
+.include {
+  padding: 0;
+  min-height: 44px;
+}
+.include input {
+  width: 18px;
+  height: 18px;
+}
+.balance {
+  display: grid;
+  gap: 5px;
+  padding: 20px;
+  border: 1px solid #554832;
+  border-radius: 18px;
+  background: radial-gradient(ellipse at top right, #433728, transparent 75%), var(--panel);
+  font-variant-numeric: tabular-nums;
+}
+.balance small {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+div.balance > span,
+.balance small {
+  color: #cec7bb;
+  font-size: 13px;
+}
+.balance strong,
+.gain {
+  font-size: clamp(21px, 6vw, 29px);
+  letter-spacing: -0.03em;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.gain,
+.net,
+.offers .ok,
+[data-demand="Very fast"],
+[data-demand="Fast"] {
+  color: #79d6a3;
+}
+[data-demand="Bof"] {
+  color: #e8bd70;
+}
+[data-demand="To avoid"] {
+  color: #ffac73;
+}
+[data-demand="Forbidden"] {
+  color: #ff8989;
+}
+.offers article {
+  padding: 16px 16px 6px;
+}
+.offers details summary {
+  min-height: 44px;
+  cursor: pointer;
+  padding: 10px 0;
+  color: var(--accent);
+  font-size: 14px;
+}
+.featured details summary {
+  border-top: 1px solid var(--accent-bis);
+  margin-top: 14px;
+}
+.featured article {
+  margin-top: 8px;
+}
+.featured p,
+.speed {
+  font-size: 14px;
+  margin: 8px 0;
+}
+.coverage {
+  margin: 10px 0;
+  text-align: left;
+}
+.settings {
+  padding: 0;
+}
+.metrics {
+  color: var(--muted);
+}
+.metrics strong:not(.net) {
+  color: var(--text);
+}
+.chip {
+  min-height: 44px;
+  color: var(--accent);
+  border-color: var(--accent-bis);
 }

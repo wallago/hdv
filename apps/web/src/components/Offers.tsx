@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Observation } from "../checks";
-import { type Deal, type Missing, type Offer, speed } from "../market";
+import { type Deal, demand, type Missing, type Offer, speed } from "../market";
 import { kamas, type NameLookup } from "../moves";
 import { ItemName } from "./ItemName";
 
@@ -54,25 +54,21 @@ function toCheck({ recipe, sale, buys }: Deal): string {
   return `To check: ${parts.join(" + ")}`;
 }
 
-const speeds = {
-  fast: "Sells fast",
-  medium: "Sells steadily",
-  slow: "Slow to sell",
-  unknown: "Sale speed unknown",
-};
-
 /** Whether people buy the item, and how long this deal takes to sell. */
 function SaleSpeed({ deal: { days, sale } }: { deal: Deal }) {
   const pace = speed(days);
-  const label = speeds[pace];
-  if (days === null) return <p className="speed">{label} · open its price chart in game</p>;
+
+  if (days === null)
+    return <p className="speed">Sale speed unknown · open its price chart in game</p>;
   const sold = sale.soldPerDay ?? 0;
   const wait =
     days <= 1 ? "under a day" : days > 60 ? "over 2 months" : `about ${Math.ceil(days)} days`;
   return (
     <p className={`speed ${pace}`}>
-      <strong>{label}</strong> · {wait} for all of it
-      <small>{sold < 1 ? "Less than 1" : kamas(sold)} bought per day on the whole HDV</small>
+      <strong data-demand={demand(sold)}>{demand(sold)}</strong> · {wait} for all of it
+      <small>
+        {sold.toLocaleString("en-US", { maximumFractionDigits: 2 })} bought per day on the whole HDV
+      </small>
     </p>
   );
 }
@@ -99,24 +95,27 @@ export function Offers({
           Options {deals.length} · To verify {pending}
         </p>
       )}
-      {counts.incomplete > 0 && (
-        <p className="hint">
-          {kind === "crafts"
-            ? `Missing ingredient or ×1 sale prices for ${counts.incomplete} ${counts.incomplete === 1 ? "recipe" : "recipes"}. Open Verify to find them.`
-            : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}. Check other sizes in Verify.`}
-        </p>
-      )}
-      {counts.untrusted > 0 && (
-        <p className="hint">
-          Sale price far above the weekly average, or no recent sales · {counts.untrusted}
-        </p>
-      )}
-      {counts.unprofitable > 0 && (
-        <p className="hint">No profit after fees · {counts.unprofitable}</p>
-      )}
-      {counts.overBudget > 0 && (
-        <p className="hint">Over budget including fees · {counts.overBudget}</p>
-      )}
+      <details open={!deals.length}>
+        <summary>Price checks and exclusions</summary>
+        {counts.incomplete > 0 && (
+          <p className="hint">
+            {kind === "crafts"
+              ? `Missing ingredient or ×1 sale prices for ${counts.incomplete} ${counts.incomplete === 1 ? "recipe" : "recipes"}. Open Verify to find them.`
+              : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}. Check other sizes in Verify.`}
+          </p>
+        )}
+        {counts.untrusted > 0 && (
+          <p className="hint">
+            Sale price far above the weekly average, or no recent sales · {counts.untrusted}
+          </p>
+        )}
+        {counts.unprofitable > 0 && (
+          <p className="hint">No profit after fees · {counts.unprofitable}</p>
+        )}
+        {counts.overBudget > 0 && (
+          <p className="hint">Over budget including fees · {counts.overBudget}</p>
+        )}
+      </details>
       {!deals.length && (
         <div className="empty">
           {!Object.values(counts).some(Boolean) && (
@@ -133,11 +132,6 @@ export function Offers({
       )}
       {deals.length > 0 && (
         <>
-          <p className="hint">
-            Estimates use saved prices up to 7 days old. Confirm stock and price before buying.
-            Profit requires every lot to sell. Best profit per day comes first, counting on 1 in 5
-            of the item's daily sales being yours.
-          </p>
           {deals.slice(0, limit).map((deal) => {
             const { recipe, sale, price, profit, buys, cost, fee, listings, roi, verified } = deal;
             return (
@@ -149,30 +143,35 @@ export function Offers({
                 <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
                 <div className="metrics">
                   <div>
-                    Cost<strong>{kamas(cost)} K</strong>
+                    Required<strong>{kamas(cost + fee)} K</strong>
                   </div>
                   <div>
-                    HDV fee<strong>{kamas(fee)} K</strong>
+                    ROI<strong>{(roi * 100).toFixed(1)}%</strong>
                   </div>
                   <div>
                     Net profit<strong className="net">+{kamas(profit)} K</strong>
                   </div>
                 </div>
                 <SaleSpeed deal={deal} />
-                <p>
-                  List {listings} × lot of {sale.lot_size} at {kamas(price)} K each ·{" "}
-                  {(roi * 100).toFixed(1)}% ROI
-                </p>
-                <small>{recipe ? "Crafted item price" : "Sale price"}</small>
-                <PriceCheck offer={sale} />
-                {price < sale.price && (
-                  <small>
-                    Weekly average. Cheapest now is {kamas(sale.price)} K, more than people usually
-                    pay.
-                  </small>
-                )}
-                <details open={!recipe}>
-                  <summary>Shopping list · {buys.length} lines</summary>
+                <details>
+                  <summary>
+                    Trading plan · {listings} × {sale.lot_size}
+                  </summary>
+                  <p>
+                    Buy for {kamas(cost)} K · Fees {kamas(fee)} K
+                  </p>
+                  <p>
+                    List {listings} × lot of {sale.lot_size} at {kamas(price)} K each
+                  </p>
+                  <small>{recipe ? "Crafted item price" : "Sale price"}</small>
+                  <PriceCheck offer={sale} />
+                  {price < sale.price && (
+                    <small>
+                      Weekly average. Cheapest now is {kamas(sale.price)} K, more than people
+                      usually pay.
+                    </small>
+                  )}
+                  <h4>Shopping list · {buys.length} lines</h4>
                   {buys.map(({ offer, count }) => (
                     <div className="purchase" key={key(offer)}>
                       <ItemName itemId={offer.item_id} lookup={names} /> · {count} × lot of{" "}
@@ -225,7 +224,15 @@ export function Verify({
     ]),
   ];
   const [query, setQuery] = useState("");
-  const shown = query ? [Number(query)] : ids.slice(0, limit);
+  const term = query.trim().toLowerCase();
+  const matches = term
+    ? /^\d{1,9}$/.test(term)
+      ? [Number(term)]
+      : [...new Set([...ids, ...rows.map((row) => row.item_id)])].filter((id) =>
+          localStorage.getItem(`item-name:${id}`)?.toLowerCase().includes(term),
+        )
+    : ids;
+  const shown = matches.slice(0, limit);
   async function queue(id: number) {
     let message = "Queued for the next completed scan";
     try {
@@ -242,14 +249,15 @@ export function Verify({
         listing.
       </p>
       <input
-        aria-label="Item ID"
-        placeholder="Find item by ID"
-        inputMode="numeric"
+        aria-label="Item name or ID"
+        placeholder="Name in cache or item ID"
         value={query}
         onChange={(e) => {
-          if (/^\d{0,9}$/.test(e.target.value)) setQuery(e.target.value);
+          setQuery(e.target.value);
+          setLimit(15);
         }}
       />
+      {term && !matches.length && <p>No cached match. Try an item ID.</p>}
       {shown.map((id) => (
         <article key={id}>
           <small>
@@ -315,7 +323,7 @@ export function Verify({
           </details>
         </article>
       ))}
-      {!query && ids.length > limit && (
+      {matches.length > limit && (
         <button className="chip" type="button" onClick={() => setLimit(limit + 15)}>
           Show more
         </button>

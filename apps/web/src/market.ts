@@ -328,18 +328,28 @@ export function calculate(
       missing.set(id, entry);
     }
   }
-  // Profit per day until it has all sold. Under a day counts as one, so that
-  // tiny instant sales don't outrank real profit.
-  const perDay = (deal: Deal) => deal.profit / Math.max(1, deal.days ?? UNKNOWN_DAYS);
-  const rank = (a: Deal, b: Deal) =>
-    perDay(b) - perDay(a) ||
-    Number(b.verified) - Number(a.verified) ||
-    b.profit - a.profit ||
-    b.roi - a.roi;
   return {
     stats,
     crafts: crafts.sort(rank),
     splits: splits.sort(rank),
     missing: [...missing.values()].sort((a, b) => b.unlocks - a.unlocks || b.recipes - a.recipes),
   };
+}
+
+// Profit per day until it has all sold. Under a day counts as one, so that
+// tiny instant sales don't outrank real profit.
+const perDay = (deal: Deal) => deal.profit / Math.max(1, deal.days ?? UNKNOWN_DAYS);
+export const rank = (a: Deal, b: Deal) =>
+  perDay(b) - perDay(a) ||
+  Number(b.verified) - Number(a.verified) ||
+  b.profit - a.profit ||
+  b.roi - a.roi;
+
+export function demand(units: number | null) {
+  if (units === null) return "Unknown";
+  if (units > 1000) return "Very fast";
+  if (units >= 100) return "Fast";
+  if (units >= 10) return "Bof";
+  if (units >= 1) return "To avoid";
+  return "Forbidden";
 }

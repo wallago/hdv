@@ -195,12 +195,19 @@ verified options win.
 sold per day over the 7 full days before that reading. The app counts on 1 in 5 of those sales
 being yours, as other sellers compete for the same buyers.
 
-| Label | Time to sell every unit |
+| Demand | Whole HDV units per day |
 | --- | --- |
-| Sells fast | A day or less. |
-| Sells steadily | 1 to 7 days. |
-| Slow to sell | Over 7 days. |
-| Sale speed unknown | No chart read in the last week. Ranked as if it took 7 days. |
+| Very fast | More than 1,000 |
+| Fast | 100 through 1,000 |
+| Bof | 10 to under 100 |
+| To avoid | 1 to under 10 |
+| Forbidden | Under 1 |
+| Unknown | No recent sales volume |
+
+Overview compares crafts and split lots. It skips Forbidden items even when
+their estimated profit is high. They remain visible in the individual lists.
+The duration beside demand estimates the time to sell your entire quantity.
+Use Max K to limit purchases plus fees, and Profile to change your wallet.
 
 The chart counts units, not lot sizes, so it cannot tell how many buyers want lots of 1.
 The app does not estimate relisting costs.
@@ -224,7 +231,7 @@ this split.** The apparent spread was based on listings from different dates.
 
 ## Check a price or troubleshoot a scan
 
-In **Verify**, find the item by ID. **Check Astrub** queues a read for the
+In **Verify**, find the item by ID or a previously cached name. **Check Astrub** queues a read for the
 next completed scan. For an immediate check on Linux, run the following.
 
 ```sh
