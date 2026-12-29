@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Observation } from "../checks";
-import { type Deal, type Offer, speed } from "../market";
+import { type Deal, type Missing, type Offer, speed } from "../market";
 import { kamas, type NameLookup } from "../moves";
 import { ItemName } from "./ItemName";
 
@@ -86,7 +86,7 @@ export function Offers({
 }: {
   names: NameLookup;
   deals: Deal[];
-  counts: { incomplete: number; overBudget: number; unprofitable: number };
+  counts: { incomplete: number; untrusted: number; overBudget: number; unprofitable: number };
   kind: "crafts" | "splits";
   verifiedOnly: boolean;
 }) {
@@ -106,11 +106,20 @@ export function Offers({
             : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}. Check other sizes in Verify.`}
         </p>
       )}
+      {counts.untrusted > 0 && (
+        <p className="hint">
+          Sale price far above the weekly average, or no recent sales · {counts.untrusted}
+        </p>
+      )}
+      {counts.unprofitable > 0 && (
+        <p className="hint">No profit after fees · {counts.unprofitable}</p>
+      )}
+      {counts.overBudget > 0 && (
+        <p className="hint">Over budget including fees · {counts.overBudget}</p>
+      )}
       {!deals.length && (
         <div className="empty">
-          {counts.overBudget > 0 && <p>Over budget including fees · {counts.overBudget}</p>}
-          {counts.unprofitable > 0 && <p>No profit after fees · {counts.unprofitable}</p>}
-          {!counts.incomplete && !counts.overBudget && !counts.unprofitable && (
+          {!Object.values(counts).some(Boolean) && (
             <p>
               {kind === "crafts"
                 ? "No recipes to compare yet. Check your profession levels and recipe availability."
@@ -201,13 +210,13 @@ export function Verify({
 }: {
   rows: Offer[];
   checks: Observation[];
-  missing: [number, number][];
+  missing: Missing[];
   names: NameLookup;
   request: (id: number) => Promise<void>;
 }) {
   const [limit, setLimit] = useState(15);
   const [results, setResults] = useState<Record<number, string>>({});
-  const counts = new Map(missing);
+  const counts = new Map(missing.map((entry) => [entry.id, entry]));
   const ids = [
     ...new Set([
       ...counts.keys(),
@@ -229,7 +238,8 @@ export function Verify({
   return (
     <section className="offers">
       <p className="hint">
-        Scan the items that unlock the most recipes first. The selling price needs a ×1 listing.
+        Items that complete the most recipes on their own come first. The selling price needs a ×1
+        listing.
       </p>
       <input
         aria-label="Item ID"
@@ -243,7 +253,8 @@ export function Verify({
       {shown.map((id) => (
         <article key={id}>
           <small>
-            #{id} · {counts.get(id) ?? 0} affected recipes
+            #{id} · unlocks {counts.get(id)?.unlocks ?? 0} recipes alone ·{" "}
+            {counts.get(id)?.recipes ?? 0} affected
           </small>
           <h3>
             <ItemName itemId={id} lookup={names} />

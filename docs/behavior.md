@@ -176,12 +176,15 @@ options. Each row is an alternative, so buying several can exceed your budget.
   for leftovers and repeated lots are assumed available at the same price.
 - **Split lots** compares one large lot with every available smaller size.
   Splitting ×100 into ten ×10 listings incurs ten separate fees.
-- **Verify** ranks missing item IDs by how many recipes they affect. A missing
-  ×1 price for the finished product also blocks a craft.
+- **Verify** lists first the items whose price alone completes the most recipes,
+  then those that affect the most. A missing ×1 price for the finished product
+  also blocks a craft.
 
 Sales count at today's cheapest price or the item's average over the last week, whichever is
 lower. Today's cheapest listing is often above what people pay. A price over 1.5 times that
-average is left out.
+average is left out, and so is an item with no sales on its chart. **Crafts** counts those
+recipes apart from the ones that miss a price, since scanning again rarely unlocks them. It also
+counts the recipes that make no profit or cost more than your budget.
 
 The fee is 2% of each listing total, rounded down separately. Net profit is
 sale revenue minus purchases and fees. ROI is net profit divided by purchases.
