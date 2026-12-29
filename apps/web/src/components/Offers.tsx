@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Observation } from "../checks";
-import type { Deal, Offer } from "../market";
+import { type Deal, type Offer, speed } from "../market";
 import { kamas, type NameLookup } from "../moves";
 import { ItemName } from "./ItemName";
 
@@ -11,7 +11,70 @@ function key(offer: Offer) {
 function quote(offer: Offer) {
   const hours = Math.floor(offer.age / 3600000);
   const age = hours < 1 ? "<1h" : hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
-  return `${offer.source} · ${age} old${offer.status === "Mismatch" ? " · prices disagree" : ""}`;
+  return `${offer.source} · ${age} old`;
+}
+
+/** Why a price needs checking in game, by status. */
+const reasons = {
+  Aging: "over 6h old",
+  Stale: "over a day old",
+  Mismatch: "HDV and Astrub disagree",
+  Unverified: "not confirmed yet",
+};
+
+/** Where a price comes from, and whether it is verified. */
+function PriceCheck({ offer }: { offer: Offer }) {
+  return (
+    <small>
+      {quote(offer)} ·{" "}
+      {offer.status === "Verified" ? (
+        <span className="ok">✓ Verified</span>
+      ) : (
+        <em>To check: {reasons[offer.status]}</em>
+      )}
+    </small>
+  );
+}
+
+/** Which of a deal's prices need checking: the sale, the purchases or both. */
+function toCheck({ recipe, sale, buys }: Deal): string {
+  const items = new Set(buys.map((b) => b.offer.item_id));
+  const unsure = new Set(
+    buys.filter((b) => b.offer.status !== "Verified").map((b) => b.offer.item_id),
+  );
+  const parts: string[] = [];
+  if (sale.status !== "Verified") parts.push(recipe ? "crafted item" : "sale price");
+  if (unsure.size) {
+    parts.push(
+      recipe
+        ? `${unsure.size} of ${items.size} ${items.size === 1 ? "resource" : "resources"}`
+        : "buy price",
+    );
+  }
+  return `To check: ${parts.join(" + ")}`;
+}
+
+const speeds = {
+  fast: "Sells fast",
+  medium: "Sells steadily",
+  slow: "Slow to sell",
+  unknown: "Sale speed unknown",
+};
+
+/** Whether people buy the item, and how long this deal takes to sell. */
+function SaleSpeed({ deal: { days, sale } }: { deal: Deal }) {
+  const pace = speed(days);
+  const label = speeds[pace];
+  if (days === null) return <p className="speed">{label} · open its price chart in game</p>;
+  const sold = sale.soldPerDay ?? 0;
+  const wait =
+    days <= 1 ? "under a day" : days > 60 ? "over 2 months" : `about ${Math.ceil(days)} days`;
+  return (
+    <p className={`speed ${pace}`}>
+      <strong>{label}</strong> · {wait} for all of it
+      <small>{sold < 1 ? "Less than 1" : kamas(sold)} bought per day on the whole HDV</small>
+    </p>
+  );
 }
 
 export function Offers({
@@ -63,23 +126,16 @@ export function Offers({
         <>
           <p className="hint">
             Estimates use saved prices up to 7 days old. Confirm stock and price before buying.
-            Profit requires every lot to sell.
+            Profit requires every lot to sell. Best profit per day comes first, counting on 1 in 5
+            of the item's daily sales being yours.
           </p>
-          {deals
-            .slice(0, limit)
-            .map(({ recipe, sale, profit, buys, cost, fee, listings, roi, verified }) => (
+          {deals.slice(0, limit).map((deal) => {
+            const { recipe, sale, price, profit, buys, cost, fee, listings, roi, verified } = deal;
+            return (
               <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
                 <small>
                   {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
-                  {verified ? (
-                    "Verified"
-                  ) : (
-                    <em>
-                      {[sale, ...buys.map((b) => b.offer)].some((o) => o.age >= 86400000)
-                        ? "1–7 days old · verify before buying"
-                        : "Unverified · check in game"}
-                    </em>
-                  )}
+                  {verified ? "Verified" : <em>{toCheck(deal)}</em>}
                 </small>
                 <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
                 <div className="metrics">
@@ -93,17 +149,26 @@ export function Offers({
                     Net profit<strong className="net">+{kamas(profit)} K</strong>
                   </div>
                 </div>
+                <SaleSpeed deal={deal} />
                 <p>
-                  List {listings} × lot of {sale.lot_size} at {kamas(sale.price)} K each ·{" "}
+                  List {listings} × lot of {sale.lot_size} at {kamas(price)} K each ·{" "}
                   {(roi * 100).toFixed(1)}% ROI
                 </p>
-                <small>Sale · {quote(sale)}</small>
+                <small>{recipe ? "Crafted item price" : "Sale price"}</small>
+                <PriceCheck offer={sale} />
+                {price < sale.price && (
+                  <small>
+                    Weekly average. Cheapest now is {kamas(sale.price)} K, more than people usually
+                    pay.
+                  </small>
+                )}
                 <details open={!recipe}>
                   <summary>Shopping list · {buys.length} lines</summary>
                   {buys.map(({ offer, count }) => (
                     <div className="purchase" key={key(offer)}>
                       <ItemName itemId={offer.item_id} lookup={names} /> · {count} × lot of{" "}
-                      {offer.lot_size} at {kamas(offer.price)} K<small>{quote(offer)}</small>
+                      {offer.lot_size} at {kamas(offer.price)} K
+                      <PriceCheck offer={offer} />
                       {recipe && (
                         <small>
                           Need {recipe.ingredients.find((i) => i.id === offer.item_id)?.quantity}{" "}
@@ -114,7 +179,8 @@ export function Offers({
                   ))}
                 </details>
               </article>
-            ))}
+            );
+          })}
           {deals.length > limit && (
             <button type="button" className="chip" onClick={() => setLimit(limit + 15)}>
               Show more

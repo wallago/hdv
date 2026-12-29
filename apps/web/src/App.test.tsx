@@ -81,9 +81,9 @@ test("wallet replaces legacy budget and verified-only mode filters estimates", a
   expect(api.requestCheck).toHaveBeenCalledWith(1);
   expect(screen.getByText(/400 000 K/)).toBeTruthy();
   expect(screen.queryByLabelText("Kamas to invest")).toBeNull();
-  expect(await screen.findByText("+480 K")).toBeTruthy();
+  expect(await screen.findByText("+290 K")).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Verified prices only/));
-  expect(screen.queryByText("+480 K")).toBeNull();
+  expect(screen.queryByText("+290 K")).toBeNull();
 });
 test("loads recipes for saved profession, respects wallet reserve and persists levels", async () => {
   const fetcher = vi.fn(async () =>
@@ -145,9 +145,78 @@ test("Astrub-only estimates identify older prices and explain filtered results",
   });
   render(<App backend={api} names={names} />);
   fireEvent.click(await screen.findByText("Split lots"));
-  expect(await screen.findByText(/1–7 days old/)).toBeTruthy();
-  expect(screen.getByText(/Sale · Astrub · 2d old/)).toBeTruthy();
-  expect(screen.getByText("+765 K")).toBeTruthy();
+  expect(await screen.findByText("To check: sale price + buy price")).toBeTruthy();
+  expect(screen.getAllByText(/Astrub · 2d old/)).toHaveLength(2);
+  expect(screen.getByText("+405 K")).toBeTruthy();
+  expect(screen.getByText(/Weekly average. Cheapest now is 536 K/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Verified prices only/));
   expect(await screen.findByText(/No usable prices/)).toBeTruthy();
+});
+
+test("each option says how fast it sells", async () => {
+  localStorage.setItem("hdv.choice", JSON.stringify({ profile: { wallet: 500000, reserve: 0 } }));
+  const api = fake();
+  const { local, checks } = await api.snapshot();
+  const show = (sold_per_day: number | null) => {
+    api.snapshot = async () => ({
+      local,
+      checks,
+      averages: [{ item_id: 1, price: 80, sold_per_day }],
+    });
+    return render(<App backend={api} names={names} />);
+  };
+  let app = show(2);
+  expect(await screen.findByText("Slow to sell")).toBeTruthy();
+  expect(screen.getByText(/about 25 days/)).toBeTruthy();
+  expect(screen.getByText(/2 bought per day/)).toBeTruthy();
+  app.unmount();
+  app = show(1000);
+  expect(await screen.findByText("Sells fast")).toBeTruthy();
+  app.unmount();
+  show(null);
+  expect(await screen.findByText(/Sale speed unknown/)).toBeTruthy();
+});
+
+test("a craft says whether the crafted item or a resource needs checking", async () => {
+  localStorage.setItem(
+    "hdv.choice",
+    JSON.stringify({ profile: { wallet: 500000, reserve: 0, jobs: { Forgeron: 7 } } }),
+  );
+  const row = {
+    resultId: 44,
+    resultName: { fr: "Test sword" },
+    resultLevel: 7,
+    ingredientIds: [1, 2],
+    quantities: [1, 1],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ skip: 0, total: 1, data: [row] })),
+  );
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600000).toISOString();
+  const show = (sword: number, second: number) => {
+    const local = [
+      { item_id: 44, lot_size: 1, price: 1500, seen_at: ago(sword) },
+      { item_id: 1, lot_size: 1, price: 100, seen_at: ago(1) },
+      { item_id: 2, lot_size: 1, price: 100, seen_at: ago(second) },
+    ];
+    const checks = local.map(({ seen_at, ...lot }) => ({
+      ...lot,
+      source: "astrub" as const,
+      recorded_at: seen_at,
+    }));
+    const api = fake();
+    api.snapshot = async () => ({ local, checks, averages: [{ item_id: 44, price: 1500 }] });
+    return render(<App backend={api} names={names} />);
+  };
+  let app = show(1, 14);
+  expect(await screen.findByText("To check: 1 of 2 resources")).toBeTruthy();
+  expect(screen.getByText("To check: over 6h old")).toBeTruthy();
+  expect(screen.getAllByText("✓ Verified")).toHaveLength(2);
+  app.unmount();
+  app = show(14, 1);
+  expect(await screen.findByText("To check: crafted item")).toBeTruthy();
+  app.unmount();
+  show(14, 14);
+  expect(await screen.findByText("To check: crafted item + 1 of 2 resources")).toBeTruthy();
 });
