@@ -11,7 +11,47 @@ function key(offer: Offer) {
 function quote(offer: Offer) {
   const hours = Math.floor(offer.age / 3600000);
   const age = hours < 1 ? "<1h" : hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
-  return `${offer.source} · ${age} old${offer.status === "Mismatch" ? " · prices disagree" : ""}`;
+  return `${offer.source} · ${age} old`;
+}
+
+/** Why a price needs checking in game, by status. */
+const reasons = {
+  Aging: "over 6h old",
+  Stale: "over a day old",
+  Mismatch: "HDV and Astrub disagree",
+  Unverified: "not confirmed yet",
+};
+
+/** Where a price comes from, and whether it is verified. */
+function PriceCheck({ offer }: { offer: Offer }) {
+  return (
+    <small>
+      {quote(offer)} ·{" "}
+      {offer.status === "Verified" ? (
+        <span className="ok">✓ Verified</span>
+      ) : (
+        <em>To check: {reasons[offer.status]}</em>
+      )}
+    </small>
+  );
+}
+
+/** Which of a deal's prices need checking: the sale, the purchases or both. */
+function toCheck({ recipe, sale, buys }: Deal): string {
+  const items = new Set(buys.map((b) => b.offer.item_id));
+  const unsure = new Set(
+    buys.filter((b) => b.offer.status !== "Verified").map((b) => b.offer.item_id),
+  );
+  const parts: string[] = [];
+  if (sale.status !== "Verified") parts.push(recipe ? "crafted item" : "sale price");
+  if (unsure.size) {
+    parts.push(
+      recipe
+        ? `${unsure.size} of ${items.size} ${items.size === 1 ? "resource" : "resources"}`
+        : "buy price",
+    );
+  }
+  return `To check: ${parts.join(" + ")}`;
 }
 
 const speeds = {
@@ -90,20 +130,12 @@ export function Offers({
             of the item's daily sales being yours.
           </p>
           {deals.slice(0, limit).map((deal) => {
-            const { recipe, sale, profit, buys, cost, fee, listings, roi, verified } = deal;
+            const { recipe, sale, price, profit, buys, cost, fee, listings, roi, verified } = deal;
             return (
               <article key={`${key(sale)}/${recipe?.job ?? buys[0]?.offer.lot_size}`}>
                 <small>
                   {recipe ? `${recipe.job} · Lv. ${recipe.level}` : "Split a lot"} ·{" "}
-                  {verified ? (
-                    "Verified"
-                  ) : (
-                    <em>
-                      {[sale, ...buys.map((b) => b.offer)].some((o) => o.age >= 86400000)
-                        ? "1–7 days old · verify before buying"
-                        : "Unverified · check in game"}
-                    </em>
-                  )}
+                  {verified ? "Verified" : <em>{toCheck(deal)}</em>}
                 </small>
                 <h3>{recipe?.name ?? <ItemName itemId={sale.item_id} lookup={names} />}</h3>
                 <div className="metrics">
@@ -119,16 +151,24 @@ export function Offers({
                 </div>
                 <SaleSpeed deal={deal} />
                 <p>
-                  List {listings} × lot of {sale.lot_size} at {kamas(sale.price)} K each ·{" "}
+                  List {listings} × lot of {sale.lot_size} at {kamas(price)} K each ·{" "}
                   {(roi * 100).toFixed(1)}% ROI
                 </p>
-                <small>Sale · {quote(sale)}</small>
+                <small>{recipe ? "Crafted item price" : "Sale price"}</small>
+                <PriceCheck offer={sale} />
+                {price < sale.price && (
+                  <small>
+                    Weekly average. Cheapest now is {kamas(sale.price)} K, more than people usually
+                    pay.
+                  </small>
+                )}
                 <details open={!recipe}>
                   <summary>Shopping list · {buys.length} lines</summary>
                   {buys.map(({ offer, count }) => (
                     <div className="purchase" key={key(offer)}>
                       <ItemName itemId={offer.item_id} lookup={names} /> · {count} × lot of{" "}
-                      {offer.lot_size} at {kamas(offer.price)} K<small>{quote(offer)}</small>
+                      {offer.lot_size} at {kamas(offer.price)} K
+                      <PriceCheck offer={offer} />
                       {recipe && (
                         <small>
                           Need {recipe.ingredients.find((i) => i.id === offer.item_id)?.quantity}{" "}

@@ -186,6 +186,8 @@ interface Basket {
 }
 export interface Deal extends Basket {
   sale: Offer;
+  /** What to list each lot at: today's price, or the weekly average if lower. */
+  price: number;
   listings: number;
   fee: number;
   profit: number;
@@ -248,10 +250,17 @@ export function calculate(
       sale.average !== undefined && sale.price <= sale.average * sale.lot_size * MAX_OVER_AVERAGE
     );
   }
+  // Today's cheapest listing can sit above what people pay, so count on the
+  // weekly average when it is lower.
+  function realistic(sale: Offer) {
+    const average = Math.round((sale.average ?? sale.price) * sale.lot_size);
+    return Math.max(1, Math.min(sale.price, average));
+  }
   const missing = new Map<number, number>();
   function add(basket: Basket, sale: Offer, listings: number, recipe?: Recipe) {
-    const fee = Math.floor(sale.price / 50) * listings;
-    const profit = sale.price * listings - fee - basket.cost;
+    const price = realistic(sale);
+    const fee = Math.floor(price / 50) * listings;
+    const profit = price * listings - fee - basket.cost;
     const counts = recipe ? stats.crafts : stats.splits;
     if (profit <= 0 || !Number.isSafeInteger(profit)) {
       counts.unprofitable++;
@@ -268,7 +277,7 @@ export function calculate(
         ? null
         : (listings * sale.lot_size) / (sale.soldPerDay * SALES_SHARE);
     const roi = profit / basket.cost;
-    const deal = { ...basket, sale, listings, fee, profit, verified, days, roi };
+    const deal = { ...basket, sale, price, listings, fee, profit, verified, days, roi };
     if (recipe) crafts.push({ ...deal, recipe });
     else splits.push(deal);
   }

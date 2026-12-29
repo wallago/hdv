@@ -1,7 +1,8 @@
 -- A good margin is worth little on an item nobody buys. Also return how many
 -- units of each item the whole HDV sells per day, over the 7 full days before
 -- its price chart was last read. The chart skips days without a sale, so
--- divide by 7 rather than average the rows.
+-- divide by 7 rather than average the rows. Average prices keep two decimals:
+-- the app sells lots of 1000 at them, and a unit can cost 1.4 K.
 create or replace function public.scan_market() returns jsonb
 language sql stable security invoker set search_path = ''
 as $$
@@ -33,7 +34,7 @@ as $$
       select item_id, round(coalesce(
         sum(price * sold) filter (where sold > 0 and day > current_date - 8)::numeric
           / nullif(sum(sold) filter (where day > current_date - 8), 0),
-        avg(price) filter (where day > current_date - 8)))::bigint as price,
+        avg(price) filter (where day > current_date - 8)), 2) as price,
         -- Null, not zero, when the chart is too old to tell.
         case when max(read_day) > current_date - 8 then round(coalesce(
           sum(sold) filter (where day >= read_day - 7 and day < read_day), 0) / 7.0, 2)

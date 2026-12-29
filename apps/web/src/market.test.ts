@@ -9,8 +9,8 @@ function lot(item_id: number, lot_size: number, price: number): Lot {
 }
 const local = [lot(13919, 1, 1487), lot(13919, 10, 7889), lot(44, 1, 20000)];
 const averages = [
-  { item_id: 13919, price: 1400 },
-  { item_id: 44, price: 15000 },
+  { item_id: 13919, price: 1500 },
+  { item_id: 44, price: 20000 },
 ];
 const snapshot: Snapshot = {
   local,
@@ -185,4 +185,25 @@ test("names the sale speed from the days to sell", () => {
     "slow",
     "unknown",
   ]);
+});
+
+test("sells at the weekly average when today's price is above it", () => {
+  const sold = (single: number, sword: number) =>
+    calc({
+      ...snapshot,
+      averages: [
+        { item_id: 13919, price: single },
+        { item_id: 44, price: sword },
+      ],
+    });
+  const { splits, crafts } = sold(1400.4, 15000);
+  expect(splits[0]).toMatchObject({ price: 1400, fee: 280, profit: 5831, sale: { price: 1487 } });
+  expect(crafts[0]).toMatchObject({ price: 15000, fee: 300, profit: 3837 });
+  // Never above today's cheapest listing.
+  expect(sold(3000, 40000).splits[0]).toMatchObject({ price: 1487, profit: 6691 });
+  // A craft that only paid at today's price is no longer one.
+  const thin = { ...snapshot, checks: [], local: [...local.slice(0, 2), lot(44, 1, 12000)] };
+  const low = [{ item_id: 44, price: 11000 }];
+  expect(calc(thin, 500000, true).crafts).toHaveLength(1);
+  expect(calc({ ...thin, averages: low }, 500000, true).crafts).toHaveLength(0);
 });

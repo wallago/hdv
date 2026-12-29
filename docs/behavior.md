@@ -177,6 +177,10 @@ options. Each row is an alternative, so buying several can exceed your budget.
 - **Verify** ranks missing item IDs by how many recipes they affect. A missing
   ×1 price for the finished product also blocks a craft.
 
+Sales count at today's cheapest price or the item's average over the last week, whichever is
+lower. Today's cheapest listing is often above what people pay. A price over 1.5 times that
+average is left out.
+
 The fee is 2% of each listing total, rounded down separately. Net profit is
 sale revenue minus purchases and fees. ROI is net profit divided by purchases.
 Only positive results within budget appear, best net profit per day first. Between equals,
