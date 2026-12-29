@@ -68,8 +68,7 @@ after the gold kama symbol. The graph can move horizontally with the price.
 If the price strip is unchanged, the icon is missing, or the chart fails
 to open, the scanner waits 250 ms and reads the price again with OCR on a
 fresh capture. It retries only with a verified icon. A missing chart is
-skipped while the HDV remains visible. The session can still sync captured
-lots after the scan completes. Losing focus or failing to close an open chart
+skipped while the HDV remains visible. Losing focus or failing to close an open chart
 still stops the scan.
 
 The item scan visits fully visible cards and skips items already visited.
@@ -78,3 +77,16 @@ button is present, the scanner opens the chart, confirms its title,
 closes it, and checks that the HDV is visible before continuing. The
 text summary lists each item, its category, and whether its chart was
 visited.
+
+### Live synchronization waves
+
+During `hdv-session`, the sniffer journals captured records in waves and
+uploads them to Supabase while the scanner continues visiting items. A separate
+worker compares and publishes changed positive lot totals to Astrub using the
+existing rate limiter and read-back verification. Set `[supabase] every` in the
+sniffer config to adjust the wave interval (10 seconds by default).
+
+The final wave is flushed when capture stops, including after a scanner failure
+or cancellation. The terminal prints cumulative capture, database and Astrub
+totals after both workers drain. Wave journals under `$XDG_DATA_HOME/hdv/scans`
+are retained for recovery; failed waves are not automatically republished.

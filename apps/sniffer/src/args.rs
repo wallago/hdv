@@ -50,7 +50,7 @@ pub struct Args {
     #[arg(long, requires = "scan_output")]
     pub window_id: Option<u64>,
 
-    /// Capture one complete item scan, then sync its final lot totals.
+    /// Capture an item scan and sync price waves while scanning.
     #[arg(long, conflicts_with = "read")]
     pub scan_output: Option<String>,
 
