@@ -17,21 +17,23 @@ use serde_json::{Value, json};
 use crate::{
     args::Args,
     capture::{self, Options},
+    config::Config,
     error::{Error, Result},
-    upload::{Batch, Client, Record, Sink, SupabaseConfig},
+    upload::{Batch, Client, Record, Sink},
 };
 
 /// Lot positions in the sniffer payload.
 const SIZES: [u64; 4] = [1, 10, 100, 1000];
 
 /// Run a single check, manual entry or scan using the existing config.
-pub(crate) async fn run(args: &Args, options: Options, config: &SupabaseConfig) -> Result<()> {
-    if !config.url.starts_with("https://") {
+pub(crate) async fn run(args: &Args, options: Options, config: &Config) -> Result<()> {
+    if !config.supabase.url.starts_with("https://") {
         return Err(Error::Config(
             "Set [supabase] url to an HTTPS project".into(),
         ));
     }
-    let client = Client::new(&config.url, &config.key()?);
+    let client =
+        Client::new(&config.supabase.url, &config.supabase.key()?).with_astrub(&config.astrub);
     if let [item, lot, total] = args.manual.as_slice() {
         if *item == 0 || !SIZES.contains(lot) || *total == 0 {
             return Err(Error::Config(

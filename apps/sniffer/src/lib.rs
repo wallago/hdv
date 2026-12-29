@@ -39,7 +39,7 @@ pub async fn run(args: &Args) -> Result<()> {
     let config = Config::load(args.config.as_deref())?;
     tracing::debug!("Loaded {config:?}");
 
-    let mut capture_config = config.capture;
+    let mut capture_config = config.capture.clone();
     if let Some(interface) = &args.interface {
         capture_config.interface.clone_from(interface);
     }
@@ -55,7 +55,7 @@ pub async fn run(args: &Args) -> Result<()> {
         records: None,
     };
     if args.scan_output.is_some() || args.verify.is_some() || !args.manual.is_empty() {
-        return session::run(args, options, &config.supabase).await;
+        return session::run(args, options, &config).await;
     }
     let uploader = if let Some((task, records)) = upload::start(&config.supabase)? {
         options.records = Some(records);

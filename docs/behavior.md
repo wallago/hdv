@@ -59,6 +59,7 @@ flowchart TD
    per item. It saves the batch locally before uploading it to Supabase.
 5. **Compare with Astrub.** Linux checks items queued from the phone first,
    then the remaining scanned items. It waits 250 ms between requests
+   (`[astrub] pause_ms` in `~/.config/hdv/config.toml`)
    and stops after three failures. When Astrub answers "too many requests", it
    waits, retries up to three times and slows down for the rest of the run. The
    phone reads the cached results from Supabase. A refresh during this step may
