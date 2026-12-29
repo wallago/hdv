@@ -11,6 +11,9 @@ pub enum Error {
     /// Error that may occur while loading the application config file.
     #[error("Config file error: `{0}`")]
     Config(String),
+    /// A scan stopped before completing the results list.
+    #[error("{0}")]
+    Scan(String),
     /// Error from libpcap: opening the interface or file, or reading from it.
     #[error("Capture error: `{0}`")]
     Pcap(#[from] pcap::Error),

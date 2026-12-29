@@ -20,6 +20,9 @@ struct Args {
     /// Start immediately in this terminal without creating or attaching to Zellij.
     #[arg(long)]
     direct: bool,
+    /// Skip confirmed charts from the last interrupted session on this machine.
+    #[arg(long)]
+    resume: bool,
     /// Absolute sniffer path inherited from the launcher across Zellij sessions.
     #[arg(long, hide = true, requires = "direct")]
     sniffer: Option<PathBuf>,
@@ -77,6 +80,9 @@ impl Args {
             name.push('-');
             name.push_str(&id.to_string());
         }
+        if self.resume {
+            name.push_str("-resume");
+        }
         name
     }
 
@@ -115,6 +121,7 @@ impl Args {
         if let Some(id) = self.window_id {
             cmd.args(["--window-id", &id.to_string()]);
         }
+        cmd.env("HDV_RESUME", if self.resume { "1" } else { "0" });
         Ok(cmd)
     }
 
@@ -123,11 +130,12 @@ impl Args {
         let window = self
             .window_id
             .map_or_else(String::new, |id| format!(r#" "--window-id" "{id}""#));
+        let resume = if self.resume { r#" "--resume""# } else { "" };
         let output = &self.output;
         format!(
             r#"layout {{
     pane name="HDV · Enter then switch to Dofus in 5s ({output})" command={launcher:?} start_suspended=true focus=true {{
-        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}
+        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}
     }}
 }}
 "#
@@ -235,6 +243,14 @@ mod tests {
                 .get_args()
                 .eq(["--scan-output", "auto", "-v", "--window-id", "5"])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resume_uses_a_separate_pane() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from(["hdv-session", "--resume"])?;
+        assert_eq!(args.session(), "hdv-resume");
+        assert!(args.layout("launcher", "sniffer").contains(r#""--resume""#));
         Ok(())
     }
 
