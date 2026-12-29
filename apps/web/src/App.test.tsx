@@ -75,11 +75,8 @@ test("wallet replaces legacy budget and verified-only mode filters estimates", a
   );
   const api = fake();
   render(<App backend={api} names={names} />);
-  fireEvent.click(await screen.findByText("Verify"));
-  fireEvent.click((await screen.findAllByText("Check Astrub"))[0] as HTMLElement);
-  expect(await screen.findByText(/Queued/)).toBeTruthy();
-  expect(api.requestCheck).toHaveBeenCalledWith(1);
-  expect(screen.getByText(/400 000 K/)).toBeTruthy();
+  expect(await screen.findByText("400.000 K available")).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Verify" })).toBeNull();
   expect(screen.queryByLabelText("Kamas to invest")).toBeNull();
   expect(await screen.findByText("+290 K")).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Verified prices only/));
@@ -115,14 +112,14 @@ test("loads recipes for saved profession, respects wallet reserve and persists l
   fireEvent.click(screen.getByText("Save profile"));
 
   expect(await screen.findByText("Test sword")).toBeTruthy();
-  expect(screen.getByText("+1 170 K")).toBeTruthy();
+  expect(screen.getByText("+1.170 K")).toBeTruthy();
   expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("jobId=11"), expect.anything());
   app.unmount();
   render(<App backend={fake()} names={names} />);
   fireEvent.click(await screen.findByRole("button", { name: /Player settings/ }));
   expect((screen.getByLabelText("Character level") as HTMLInputElement).value).toBe("85");
   expect((screen.getByLabelText("Forgeron") as HTMLInputElement).value).toBe("7");
-  expect(screen.getByText(/450 000 K/)).toBeTruthy();
+  expect(screen.getByText("450.000 K available")).toBeTruthy();
 });
 
 test("Astrub-only estimates identify older prices and explain filtered results", async () => {
@@ -166,12 +163,12 @@ test("each option says how fast it sells", async () => {
     return render(<App backend={api} names={names} />);
   };
   let app = show(2);
-  expect(await screen.findByText("Slow to sell")).toBeTruthy();
+  expect(await screen.findByText("Warning")).toBeTruthy();
   expect(screen.getByText(/about 25 days/)).toBeTruthy();
   expect(screen.getByText(/2 bought per day/)).toBeTruthy();
   app.unmount();
   app = show(1000);
-  expect(await screen.findByText("Sells fast")).toBeTruthy();
+  expect(await screen.findByText("Fast")).toBeTruthy();
   app.unmount();
   show(null);
   expect(await screen.findByText(/Sale speed unknown/)).toBeTruthy();
@@ -219,4 +216,103 @@ test("a craft says whether the crafted item or a resource needs checking", async
   app.unmount();
   show(14, 14);
   expect(await screen.findByText("To check: crafted item + 1 of 2 resources")).toBeTruthy();
+});
+
+test("crafts can be narrowed to one profession", async () => {
+  const jobs = { Forgeron: 7, Paysan: 7, Mineur: 7 };
+  localStorage.setItem(
+    "hdv.choice",
+    JSON.stringify({ profile: { wallet: 500000, reserve: 0, jobs } }),
+  );
+  const row = (resultId: number, name: string, ingredient: number) => ({
+    resultId,
+    resultName: { fr: name },
+    resultLevel: 7,
+    ingredientIds: [ingredient],
+    quantities: [1],
+  });
+  // Forgeron 11, Paysan 28; the bread's second recipe has no ingredient price.
+  const rows: Record<string, unknown[]> = {
+    11: [row(44, "Test sword", 1)],
+    28: [row(45, "Test bread", 1), row(45, "Costly bread", 99)],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const data = rows[new URL(url).searchParams.get("jobId") ?? ""] ?? [];
+      return Response.json({ skip: 0, total: data.length, data });
+    }),
+  );
+  const api = fake();
+  const snapshot = await api.snapshot();
+  const seen_at = new Date(Date.now() - 1000).toISOString();
+  api.snapshot = async () => ({
+    ...snapshot,
+    local: [...snapshot.local, { item_id: 45, lot_size: 1, price: 1200, seen_at }],
+    averages: [...snapshot.averages, { item_id: 45, price: 1200 }],
+  });
+  render(<App backend={api} names={names} />);
+  expect(await screen.findByRole("option", { name: "All · 2" })).toBeTruthy();
+  expect(await screen.findByRole("option", { name: "Paysan · 1" })).toBeTruthy();
+  const pick = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Profession"), { target: { value } });
+
+  pick("Forgeron");
+  expect(screen.getByText("Test sword")).toBeTruthy();
+  expect(screen.queryByText("Test bread")).toBeNull();
+  expect(screen.queryByText(/sale prices for 1 recipe/)).toBeNull();
+
+  pick("Paysan");
+  expect(screen.getByText("Test bread")).toBeTruthy();
+  expect(screen.queryByText("Test sword")).toBeNull();
+  expect(screen.getByText(/sale prices for 1 recipe/)).toBeTruthy();
+
+  pick("Mineur");
+  expect(screen.getByText(/No recipes to compare yet/)).toBeTruthy();
+
+  pick("");
+  expect(screen.getByText("Test sword")).toBeTruthy();
+  expect(screen.getByText("Test bread")).toBeTruthy();
+});
+
+test("overview respects the capital limit including fees and avoids rare sales", async () => {
+  localStorage.setItem("hdv.choice", JSON.stringify({ profile: { wallet: 500000 } }));
+  const api = fake();
+  const snapshot = await api.snapshot();
+  const app = render(<App backend={api} names={names} />);
+  expect(await screen.findByRole("tab", { name: "Overview", selected: true })).toBeTruthy();
+  expect(await screen.findByText("+290 K net")).toBeTruthy();
+  const cap = screen.getByLabelText("Wallet");
+  fireEvent.change(cap, { target: { value: "509" } });
+  expect(screen.queryByText("+290 K net")).toBeNull();
+  fireEvent.change(cap, { target: { value: "510" } });
+  expect(screen.getByText("+290 K net")).toBeTruthy();
+  app.unmount();
+  api.snapshot = async () => ({
+    ...snapshot,
+    averages: [{ item_id: 1, price: 80, sold_per_day: 0.5 }],
+  });
+  render(<App backend={api} names={names} />);
+  expect(await screen.findByText("Forbidden")).toBeTruthy();
+  expect(screen.queryByText("+290 K net")).toBeNull();
+});
+
+test("wallet edits sync across toolbar and profile while respecting reserve", async () => {
+  localStorage.setItem(
+    "hdv.choice",
+    JSON.stringify({ profile: { wallet: 500000, reserve: 100000 } }),
+  );
+  render(<App backend={fake()} names={names} />);
+  const bar = (await screen.findByLabelText("Wallet")) as HTMLInputElement;
+  expect(bar.value).toBe("500.000");
+  fireEvent.click(screen.getByRole("button", { name: /Player settings/ }));
+  const field = screen.getByLabelText("Wallet (kamas)") as HTMLInputElement;
+  fireEvent.change(bar, { target: { value: "650000" } });
+  expect(field.value).toBe("650.000");
+  expect(screen.getByText("550.000 K available")).toBeTruthy();
+  fireEvent.change(field, { target: { value: "1.000.000" } });
+  fireEvent.click(screen.getByText("Save profile"));
+  expect(bar.value).toBe("1.000.000");
+  expect(screen.getByText("900.000 K available")).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem("hdv.choice") ?? "{}").profile.wallet).toBe(1000000);
 });

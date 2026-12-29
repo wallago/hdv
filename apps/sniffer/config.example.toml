@@ -28,3 +28,8 @@ averages_message = "isr"
 # pending_file = "/var/lib/hdv/pending.jsonl"
 # Seconds between two uploads.
 # every = 10
+
+[astrub]
+# Milliseconds to wait between two requests to astrub.net when a session
+# compares and publishes prices. Raise it if publishing stops with HTTP 429.
+pause_ms = 250

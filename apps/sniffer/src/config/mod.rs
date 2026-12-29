@@ -4,7 +4,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{capture::CaptureConfig, prelude::*, upload::SupabaseConfig};
+use crate::{
+    capture::CaptureConfig,
+    prelude::*,
+    upload::{AstrubConfig, SupabaseConfig},
+};
 
 /// Configuration loaded from `config.toml`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -14,6 +18,8 @@ pub(crate) struct Config {
     pub(crate) capture: CaptureConfig,
     /// `[supabase]`: where to store prices.
     pub(crate) supabase: SupabaseConfig,
+    /// `[astrub]`: how fast to compare and publish prices.
+    pub(crate) astrub: AstrubConfig,
 }
 
 impl Config {
@@ -127,6 +133,14 @@ mod tests {
         assert_eq!(config.supabase.url, "https://abc.supabase.co");
         assert!(config.supabase.enabled());
         assert!(!Config::default().supabase.enabled());
+        Ok(())
+    }
+
+    #[test]
+    fn astrub_pause_is_read_and_defaults_to_250_ms() -> Result<()> {
+        let path = write_config("astrub", "[astrub]\npause_ms = 500\n")?;
+        assert_eq!(Config::from_file(&path)?.astrub.pause_ms, 500);
+        assert_eq!(Config::default().astrub.pause_ms, 250);
         Ok(())
     }
 

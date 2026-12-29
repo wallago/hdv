@@ -59,6 +59,7 @@ flowchart TD
    per item. It saves the batch locally before uploading it to Supabase.
 5. **Compare with Astrub.** Linux checks items queued from the phone first,
    then the remaining scanned items. It waits 250 ms between requests
+   (`[astrub] pause_ms` in `~/.config/hdv/config.toml`)
    and stops after three failures. When Astrub answers "too many requests", it
    waits, retries up to three times and slows down for the rest of the run. The
    phone reads the cached results from Supabase. A refresh during this step may
@@ -158,7 +159,7 @@ verification before buying. Prices over seven days old and future dates are
 excluded. A newer manual entry blocks that lot until superseded.
 **Verified prices only** requires a matching scan and Astrub total under six
 hours old for every ingredient and sale. The phone can only see Astrub items
-already cached by Linux. Use Verify to request more items.
+already cached by Linux.
 
 ## How the phone compares options
 
@@ -174,14 +175,14 @@ options. Each row is an alternative, so buying several can exceed your budget.
 - **Crafts** loads recipes from DofusDB and prices one finished item at ×1.
   The shopping list combines whole lots to cover each ingredient. You pay
   for leftovers and repeated lots are assumed available at the same price.
-- **Split lots** compares one large lot with every available smaller size.
+- **Split lots** only suggests ten listings of the next smaller size (×1000 → ×100, ×100 → ×10 or ×10 → ×1).
   Splitting ×100 into ten ×10 listings incurs ten separate fees.
-- **Verify** ranks missing item IDs by how many recipes they affect. A missing
-  ×1 price for the finished product also blocks a craft.
 
 Sales count at today's cheapest price or the item's average over the last week, whichever is
 lower. Today's cheapest listing is often above what people pay. A price over 1.5 times that
-average is left out.
+average is left out, and so is an item with no sales on its chart. **Crafts** counts those
+recipes apart from the ones that miss a price, since scanning again rarely unlocks them. It also
+counts the recipes that make no profit or cost more than your budget.
 
 The fee is 2% of each listing total, rounded down separately. Net profit is
 sale revenue minus purchases and fees. ROI is net profit divided by purchases.
@@ -192,12 +193,20 @@ verified options win.
 sold per day over the 7 full days before that reading. The app counts on 1 in 5 of those sales
 being yours, as other sellers compete for the same buyers.
 
-| Label | Time to sell every unit |
+| Demand | Whole HDV units per day |
 | --- | --- |
-| Sells fast | A day or less. |
-| Sells steadily | 1 to 7 days. |
-| Slow to sell | Over 7 days. |
-| Sale speed unknown | No chart read in the last week. Ranked as if it took 7 days. |
+| Very fast | More than 1,000 |
+| Fast | 100 through 1,000 |
+| OK | 10 to under 100 |
+| Warning | 1 to under 10 |
+| Forbidden | Under 1 |
+| Unknown | No recent sales volume |
+
+Overview compares crafts and split lots. It skips Forbidden items even when
+their estimated profit is high. They remain visible in the individual lists.
+The duration beside demand estimates the time to sell your entire quantity.
+The top wallet field saves immediately. Profile edits update it on Save profile.
+The reserve still applies to purchases plus fees.
 
 The chart counts units, not lot sizes, so it cannot tell how many buyers want lots of 1.
 The app does not estimate relisting costs.
@@ -221,8 +230,7 @@ this split.** The apparent spread was based on listings from different dates.
 
 ## Check a price or troubleshoot a scan
 
-In **Verify**, find the item by ID. **Check Astrub** queues a read for the
-next completed scan. For an immediate check on Linux, run the following.
+For an immediate check on Linux, run the following.
 
 ```sh
 hdv-sniffer --verify 13919
@@ -238,7 +246,7 @@ an unverified observation to Supabase. Rescan to replace it with newer evidence.
 | Focused window or output is unexpected | Run `hdv-scan --list-windows`, then use `hdv-session --window-id 42` with the actual game ID. |
 | Wrong display | Run `hdv-scan --list-outputs` and restrict the session to a connector, for example `hdv-session eDP-1`. |
 | No Zellij wanted | Run `hdv-sniffer --scan-output auto -v` to start immediately. |
-| No offers appear | Check profession levels, available budget, ingredient prices and the finished ×1 listing in **Verify**. |
+| No offers appear | Check profession levels, available budget, ingredient prices and the finished ×1 listing in game. |
 | Upload fails after capture | Check the saved batch and the Supabase configuration before retrying. |
 
 The default scan folder is `~/.local/share/hdv/scans/`, or
