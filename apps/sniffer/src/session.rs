@@ -1,9 +1,10 @@
-//! A single capture window. No remote work runs while the scanner is active.
+//! A single capture window with background wave synchronization.
+
+mod pipeline;
 
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, IsTerminal, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +20,7 @@ use crate::{
     capture::{self, Options},
     config::Config,
     error::{Error, Result},
-    upload::{Batch, Client, Record, Sink},
+    upload::{Batch, Client, Record, SupabaseConfig},
 };
 
 /// Lot positions in the sniffer payload.
@@ -63,30 +64,21 @@ pub(crate) async fn run(args: &Args, options: Options, config: &Config) -> Resul
     if options.read.is_some() {
         return Err(Error::Config("Sessions require live capture".into()));
     }
-    let (batch, status) = collect(options, output, args.window_id).await?;
-    tokio::task::spawn_blocking(move || {
-        finish(&batch, status, |batch, partial| {
-            sync(&client, batch, partial)
-        })
-    })
-    .await?
+    pipeline::run(options, output, args.window_id, args.no_top, client, config).await
 }
 
-/// Report the scanner failure even when recovery succeeds. Never retry a submission here.
-fn finish(
-    batch: &Batch,
-    status: std::process::ExitStatus,
-    upload: impl FnOnce(&Batch, bool) -> Result<()>,
-) -> Result<()> {
-    let partial = !status.success();
-    if partial {
-        eprintln!("Scanner stopped ({status}). Saving and syncing partial scan.");
+/// Build the scanner command, preserving the default rewind unless explicitly disabled.
+fn scanner_command(output: &str, window_id: Option<u64>, no_top: bool) -> tokio::process::Command {
+    let mut scanner = tokio::process::Command::new("hdv-scan");
+    if let Some(id) = window_id {
+        scanner.arg("--window-id").arg(id.to_string());
     }
-    upload(batch, partial)?;
-    if partial {
-        return Err(Error::Scan("Partial scan synced. Close any open chart and run hdv-session --resume with the same filters.".into()));
+    scanner.args(["--output", output, "--scan-item", "-v"]);
+    if !no_top {
+        scanner.arg("--top");
     }
-    Ok(())
+    scanner.kill_on_drop(true);
+    scanner
 }
 
 /// Start the scanner only when libpcap is listening. Drain even after a scanner failure.
@@ -94,8 +86,9 @@ async fn collect(
     mut options: Options,
     output: &str,
     window_id: Option<u64>,
-) -> Result<(Batch, std::process::ExitStatus)> {
-    let (sender, records) = mpsc::channel();
+    no_top: bool,
+    sender: mpsc::Sender<Record>,
+) -> Result<std::process::ExitStatus> {
     let (ready, listening) = mpsc::channel();
     options.records = Some(sender);
     options.ready = Some(ready);
@@ -105,22 +98,14 @@ async fn collect(
         tokio::task::spawn_blocking(move || listening.recv())
             .await?
             .map_err(|_| Error::Config("Capture did not start".into()))?;
-        let mut scanner = tokio::process::Command::new("hdv-scan");
-        if let Some(id) = window_id {
-            scanner.arg("--window-id").arg(id.to_string());
-        }
-        let status = scanner
-            .args(["--output", output, "--scan-item", "--top", "-v"])
-            .kill_on_drop(true)
-            .status()
-            .await?;
+        let status = scanner_command(output, window_id, no_top).status().await?;
         // Let the final response reach the capture loop before closing its channel.
         tokio::time::sleep(Duration::from_millis(500)).await;
         Ok::<_, Error>(status)
     };
     let outcome = tokio::select! {
         biased;
-        _ = tokio::signal::ctrl_c() => Err(Error::Scan("Scan cancelled, no sync".into())),
+        _ = tokio::signal::ctrl_c() => Err(Error::Scan("Scan cancelled".into())),
         result = scan => result,
         result = &mut capture => {
             result??;
@@ -129,12 +114,12 @@ async fn collect(
     };
     stop.store(true, Ordering::Relaxed);
     capture.await??;
-    let status = outcome?;
-    Ok((compact(records)?, status))
+    outcome
 }
 
 /// Retain the final observation per item, including unavailable lots.
-fn compact(records: impl IntoIterator<Item = Record>) -> Result<Batch> {
+/// A wave may contain only chart history or average prices.
+fn compact(records: impl IntoIterator<Item = Record>) -> Batch {
     let mut latest = BTreeMap::new();
     let mut batch = Batch::default();
     for record in records {
@@ -144,11 +129,8 @@ fn compact(records: impl IntoIterator<Item = Record>) -> Result<Batch> {
             batch.push(record);
         }
     }
-    if latest.is_empty() {
-        return Err(Error::Config("No prices captured, no sync".into()));
-    }
     batch.lots = latest.into_values().collect();
-    Ok(batch)
+    batch
 }
 
 /// Read all four lots and save their original timestamps via the database.
@@ -213,40 +195,14 @@ fn matches_lot(rows: &Value, change: &Value) -> bool {
     })
 }
 
-/// Show one transient line during a request, or one plain line in redirected logs.
-#[derive(Debug)]
-struct Progress {
-    /// Clear the live line before warnings, errors and summaries.
-    live: bool,
-}
-
-impl Progress {
-    /// Report the current position, including the request about to start.
-    fn show(message: std::fmt::Arguments<'_>) -> Self {
-        let mut output = io::stderr().lock();
-        let live = output.is_terminal();
-        if live {
-            let _ = write!(output, "\rAstrub {message}");
-            let _ = output.flush();
-        } else {
-            let _ = writeln!(output, "Astrub {message}");
-        }
-        Self { live }
-    }
-}
-
-impl Drop for Progress {
-    fn drop(&mut self) {
-        if self.live {
-            let _ = write!(io::stderr(), "\r\x1b[2K");
-        }
-    }
-}
-
 /// Publish consecutive changes for one item together, then refresh its Supabase cache.
-fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
-    let mut verified = 0;
-    let mut submitted = 0;
+fn publish(
+    client: &Client,
+    changes: &[Value],
+    device: &str,
+    totals: &mut pipeline::Totals,
+) -> Result<()> {
+    let verified_before = totals.verified;
     let mut position = 0;
     for group in changes.chunk_by(|a, b| a["item_id"] == b["item_id"]) {
         let item = group[0]["item_id"]
@@ -270,12 +226,12 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
                 eprintln!("Skipping stale or invalid Astrub observation for {item}");
                 continue;
             };
-            let _progress = Progress::show(format_args!(
+            tracing::debug!(
                 "Publish [{position}/{}] item #{item} ×{} · {} K",
                 changes.len(),
                 change["lot_size"],
                 change["price"]
-            ));
+            );
             if let Err(error) = client.publish(&body) {
                 failure = Some(format!(
                     "Astrub item {item} x{} failed: {error}",
@@ -284,23 +240,23 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
                 break;
             }
             accepted.push(change);
-            submitted += 1;
+            totals.submitted += 1;
             client.pause();
         }
         if !accepted.is_empty() {
             let rows = {
-                let _progress = Progress::show(format_args!(
+                tracing::debug!(
                     "Verify [{position}/{}] item #{item} · {} lots",
                     changes.len(),
                     accepted.len()
-                ));
+                );
                 let result = check(client, item)?;
                 client.pause();
                 result
             };
             for change in accepted {
                 if matches_lot(&rows, change) {
-                    verified += 1;
+                    totals.verified += 1;
                 } else {
                     eprintln!(
                         "Astrub {item} x{} unverified after publication",
@@ -313,113 +269,10 @@ fn publish(client: &Client, changes: &[Value], device: &str) -> Result<()> {
             return Err(Error::Config(error));
         }
     }
-    eprintln!(
-        "Astrub verified {verified}/{submitted} submitted lots ({} differences)",
-        changes.len()
-    );
-    if verified != changes.len() {
+    if totals.verified - verified_before != changes.len() {
         return Err(Error::Config("Incomplete Astrub verification".into()));
     }
     Ok(())
-}
-
-/// Persist the complete or partial batch before any network call.
-fn sync(client: &Client, batch: &Batch, partial: bool) -> Result<()> {
-    let dir = dirs::data_dir()
-        .ok_or_else(|| Error::Config("Missing data directory".into()))?
-        .join("hdv/scans");
-    fs::create_dir_all(&dir)?;
-    let stamp = batch
-        .lots
-        .iter()
-        .map(|lot| lot.at)
-        .max()
-        .unwrap_or_default();
-    let (suffix, label) = if partial {
-        (".partial", "Partial scan")
-    } else {
-        ("", "Scan complete")
-    };
-    let path = dir.join(format!("{stamp}{suffix}.json"));
-    fs::write(&path, serde_json::to_vec(batch).map_err(io::Error::other)?)?;
-    eprintln!(
-        "{label}. Saved {} items to {}",
-        batch.lots.len(),
-        path.display()
-    );
-    {
-        let _progress = Progress::show(format_args!("sync pending · uploading scan to Supabase"));
-        client.send(batch).map_err(Error::Config)?;
-    }
-    eprintln!("Supabase accepted the scan");
-    let mut remote = BTreeMap::new();
-    let mut failed = 0;
-    let requested = {
-        let _progress = Progress::show(format_args!("loading verification queue"));
-        client
-            .rpc("requested_items", &json!({}))
-            .map_err(Error::Config)?
-    };
-    let mut ids = requested
-        .as_array()
-        .ok_or_else(|| Error::Config("Invalid queue".into()))?
-        .iter()
-        .filter_map(Value::as_u64)
-        .collect::<Vec<_>>();
-    let queued = ids
-        .iter()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>();
-    ids.extend(
-        batch
-            .lots
-            .iter()
-            .map(|lot| lot.item)
-            .filter(|id| !queued.contains(id)),
-    );
-    for (index, &item) in ids.iter().enumerate() {
-        let result = {
-            let _progress = Progress::show(format_args!(
-                "Compare [{}/{}] item #{item}",
-                index + 1,
-                ids.len()
-            ));
-            let result = check(client, item);
-            client.pause();
-            result
-        };
-        match result {
-            Ok(rows) => {
-                remote.insert(item, rows);
-            }
-            Err(error) => {
-                failed += 1;
-                eprintln!("{item} unverified: {error}");
-                if failed >= 3 {
-                    break;
-                }
-            }
-        }
-    }
-    let changes = differences(batch, &remote);
-    let review = dir.join(format!("{stamp}{suffix}.changes.json"));
-    fs::write(
-        &review,
-        serde_json::to_vec_pretty(&changes).map_err(io::Error::other)?,
-    )?;
-    eprintln!(
-        "{} differing lots saved in {}",
-        changes.len(),
-        review.display()
-    );
-    if failed > 0 {
-        return Err(Error::Config("Incomplete Astrub read-back".into()));
-    }
-    let Ok(device) = std::env::var("HDV_ASTRUB_DRACONIROS_ID") else {
-        eprintln!("Astrub read-only. Set HDV_ASTRUB_DRACONIROS_ID to enable publishing.");
-        return Ok(());
-    };
-    publish(client, &changes, device.trim())
 }
 
 #[cfg(test)]
@@ -427,36 +280,15 @@ mod tests {
     use super::*;
     use crate::upload::Lot;
 
-    #[cfg(unix)]
     #[test]
-    fn scanner_failure_syncs_final_lots_once_and_preserves_exit_failure() -> Result<()> {
-        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
-        let sample = |price| {
-            Record::Lot(Lot {
-                item: 16513,
-                at: 1,
-                kind: None,
-                prices: vec![price, 1385, 10975, 105_000],
-            })
-        };
-        let batch = compact([sample(149), sample(147)])?;
-        for raw in [0, 256, 9] {
-            let mut calls = 0;
-            let result = finish(&batch, ExitStatus::from_raw(raw), |saved, partial| {
-                calls += 1;
-                assert_eq!(partial, raw != 0);
-                assert_eq!(saved.lots.len(), 1);
-                assert_eq!(saved.lots[0].prices[0], 147);
-                Ok(())
-            });
-            assert_eq!(calls, 1);
-            assert_eq!(result.is_err(), raw != 0);
+    fn scanner_rewinds_only_by_default() {
+        for no_top in [false, true] {
+            let cmd = scanner_command("auto", Some(5), no_top);
+            let args = cmd.as_std().get_args().collect::<Vec<_>>();
+            assert_eq!(args.contains(&std::ffi::OsStr::new("--top")), !no_top);
+            assert!(args.contains(&std::ffi::OsStr::new("--scan-item")));
+            assert!(args.contains(&std::ffi::OsStr::new("--window-id")));
         }
-        let failed = finish(&batch, ExitStatus::from_raw(256), |_, _| {
-            Err(Error::Config("offline".into()))
-        });
-        assert!(matches!(failed, Err(Error::Config(_))));
-        Ok(())
     }
 
     #[test]
@@ -474,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn only_final_changed_totals_are_reported() -> Result<()> {
+    fn only_final_changed_totals_are_reported() {
         let sample = |price| {
             Record::Lot(Lot {
                 item: 13919,
@@ -483,14 +315,13 @@ mod tests {
                 prices: vec![price, 7889, 0, 0],
             })
         };
-        assert!(compact([]).is_err());
-        let batch = compact([sample(692), sample(1487)])?;
+        assert!(compact([]).lots.is_empty());
+        let batch = compact([sample(692), sample(1487)]);
         assert_eq!(batch.lots.len(), 1);
         assert_eq!(differences(&batch, &BTreeMap::new()), Vec::<Value>::new());
         let remote = BTreeMap::from([(13919, json!([{"lot_size":10,"price":7889}]))]);
         let changes = differences(&batch, &remote);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["price"], 1487);
-        Ok(())
     }
 }

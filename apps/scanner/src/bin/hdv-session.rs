@@ -23,6 +23,9 @@ struct Args {
     /// Skip confirmed charts from the last interrupted session on this machine.
     #[arg(long)]
     resume: bool,
+    /// Start at the current results position instead of rewinding to the top.
+    #[arg(long)]
+    no_top: bool,
     /// Absolute sniffer path inherited from the launcher across Zellij sessions.
     #[arg(long, hide = true, requires = "direct")]
     sniffer: Option<PathBuf>,
@@ -83,6 +86,9 @@ impl Args {
         if self.resume {
             name.push_str("-resume");
         }
+        if self.no_top {
+            name.push_str("-no-top");
+        }
         name
     }
 
@@ -121,6 +127,9 @@ impl Args {
         if let Some(id) = self.window_id {
             cmd.args(["--window-id", &id.to_string()]);
         }
+        if self.no_top {
+            cmd.arg("--no-top");
+        }
         cmd.env("HDV_RESUME", if self.resume { "1" } else { "0" });
         Ok(cmd)
     }
@@ -131,11 +140,12 @@ impl Args {
             .window_id
             .map_or_else(String::new, |id| format!(r#" "--window-id" "{id}""#));
         let resume = if self.resume { r#" "--resume""# } else { "" };
+        let no_top = if self.no_top { r#" "--no-top""# } else { "" };
         let output = &self.output;
         format!(
             r#"layout {{
     pane name="HDV · Enter then switch to Dofus in 5s ({output})" command={launcher:?} start_suspended=true focus=true {{
-        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}
+        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}{no_top}
     }}
 }}
 "#
@@ -229,6 +239,13 @@ mod tests {
         fs::create_dir(&dir)?;
         fs::write(dir.join("hdv-scan"), [])?;
         let command = args.run_here(&dir.join("hdv-session"))?;
+        let current = Args {
+            no_top: true,
+            ..args
+        }
+        .run_here(&dir.join("hdv-session"))?;
+        let expected = ["--scan-output", "auto", "-v", "--window-id", "5", "--no-top"];
+        assert!(current.get_args().eq(expected));
         fs::remove_file(dir.join("hdv-scan"))?;
         fs::remove_dir(&dir)?;
         assert_eq!(command.get_program(), "/run/wrappers/bin/hdv-sniffer");
@@ -243,6 +260,17 @@ mod tests {
                 .get_args()
                 .eq(["--scan-output", "auto", "-v", "--window-id", "5"])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn no_top_is_preserved_in_the_zellij_layout() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from(["hdv-session", "--no-top", "--resume"])?;
+        assert_eq!(args.session(), "hdv-resume-no-top");
+        let text = args.layout("launcher", "sniffer");
+        assert!(text.contains(r#""--resume" "--no-top""#));
+        let default = Args::try_parse_from(["hdv-session"])?;
+        assert!(!default.layout("launcher", "sniffer").contains("--no-top"));
         Ok(())
     }
 

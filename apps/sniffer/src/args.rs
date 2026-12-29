@@ -50,9 +50,13 @@ pub struct Args {
     #[arg(long, requires = "scan_output")]
     pub window_id: Option<u64>,
 
-    /// Capture one complete item scan, then sync its final lot totals.
+    /// Capture an item scan and sync price waves while scanning.
     #[arg(long, conflicts_with = "read")]
     pub scan_output: Option<String>,
+
+    /// Start a scan from the current scroll position instead of the top.
+    #[arg(long, requires = "scan_output")]
+    pub no_top: bool,
 
     /// Check one item against Astrub without running a scan.
     #[arg(long, conflicts_with_all = ["read", "scan_output"])]
@@ -127,6 +131,14 @@ mod tests {
     fn parses_config_path() -> Result<(), clap::Error> {
         let args = Args::try_parse_from([BIN, "--config", "app.toml"])?;
         assert_eq!(args.config.as_deref(), Some(Path::new("app.toml")));
+        Ok(())
+    }
+
+    #[test]
+    fn no_top_requires_a_scan_session() -> Result<(), clap::Error> {
+        assert!(Args::try_parse_from([BIN, "--no-top"]).is_err());
+        assert!(Args::try_parse_from([BIN, "--scan-output", "auto", "--no-top"])?.no_top);
+        assert!(!Args::try_parse_from([BIN, "--scan-output", "auto"])?.no_top);
         Ok(())
     }
 

@@ -307,10 +307,23 @@ pub(crate) struct CachedPanel {
 impl CachedPanel {
     /// Locates the panel and saves the fixed geometry.
     pub(crate) fn new(image: &Screenshot, title: TitleAnchor, items: bool) -> Result<Self> {
-        let panel = locate_panel(image, title)?;
+        let (panel, persistent_split) = match locate_panel(image, title) {
+            Ok(panel) => (panel, false),
+            Err(error) if items => {
+                let panel =
+                    panel_bounds_with_sidebar(image, title, persistent_sidebar_region, false)
+                        .ok_or(error)?;
+                tracing::info!("Using persistent HDV divider for item scan");
+                (panel, true)
+            }
+            Err(error) => return Err(error),
+        };
         let track = panel.scrollbar.map(|bar| bar.track);
         let (left, top) = if let Some(rail) = track {
             (rail.right.max(panel.category_region.right), rail.top)
+        } else if persistent_split {
+            // A confirmed split already includes the gutter in the results pane.
+            (panel.category_region.right, panel.category_region.top)
         } else if items {
             // The first category label may be below the first item. Start above the cards.
             let unit = title.bottom - title.top;
@@ -676,8 +689,86 @@ fn sidebar_region(image: &Screenshot, left: u32, right: u32, seam: u32, unit: u3
     })
 }
 
+/// Find a tall split even when an icon grid or accordion interrupts the sidebar fill.
+fn persistent_sidebar_region(
+    image: &Screenshot,
+    left: u32,
+    right: u32,
+    seam: u32,
+    unit: u32,
+) -> Option<Rect> {
+    let width = right - left;
+    let sample_top = seam.checked_add(width / 6)?;
+    let sample_end = seam.checked_add(2 * width / 3)?.min(image.height);
+    if sample_end <= sample_top + 2 * unit {
+        return None;
+    }
+
+    let rows: Vec<_> = (sample_top..sample_end)
+        .step_by((unit / 3).max(1) as usize)
+        .collect();
+    // Estimate the dominant sidebar background over many rows and columns,
+    // instead of sampling one narrow strip through the category icons.
+    let mut samples: Vec<_> = rows
+        .iter()
+        .flat_map(|&y| {
+            (left + width / 12..left + width / 4)
+                .step_by((unit / 2).max(1) as usize)
+                .map(move |x| image.pixel(x, y))
+        })
+        .collect();
+    samples.sort_unstable();
+    let fill = *samples.get(samples.len() / 2)?;
+    if !panel_color(fill) {
+        return None;
+    }
+
+    let counts: Vec<_> = (left..right)
+        .map(|x| {
+            rows.iter()
+                .filter(|&&y| color_distance(image.pixel(x, y), fill) <= 15)
+                .count()
+        })
+        .collect();
+    let band = (unit / 2).max(2) as usize;
+    let total = rows.len() * band;
+    // A real divider separates sustained sidebar fill from sustained results
+    // background. Reject isolated buttons and text edges on either side.
+    let split = (width / 6..width / 2)
+        .filter_map(|offset| {
+            let x = offset as usize;
+            let before: usize = counts.get(x.checked_sub(band)?..x)?.iter().sum();
+            let after: usize = counts.get(x..x + band)?.iter().sum();
+            (before * 4 >= total * 3 && after * 4 <= total)
+                .then_some((before.saturating_sub(after), left + offset))
+        })
+        .max()
+        .map(|(_, x)| x)?;
+    // Accordion separators only cross the sidebar. Require the footer to
+    // change the results pane as well, before accepting any click geometry.
+    let bottom = (sample_end..image.height)
+        .find(|&y| shared_footer(image, left, split, right, y, unit, fill))?;
+    tracing::info!(split, bottom, "Confirmed persistent item results boundaries");
+    Some(Rect {
+        left,
+        top: seam.saturating_add(unit),
+        right: split,
+        bottom,
+    })
+}
+
 /// Uses the title seam to bound the market and the sidebar fill to locate its viewport.
 fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
+    panel_bounds_with_sidebar(image, title, sidebar_region, true)
+}
+
+/// Locate the panel using the selected sidebar detector.
+fn panel_bounds_with_sidebar(
+    image: &Screenshot,
+    title: TitleAnchor,
+    sidebar: impl FnOnce(&Screenshot, u32, u32, u32, u32) -> Option<Rect>,
+    category_scrollbar: bool,
+) -> Option<HdvPanel> {
     let unit = title.bottom.checked_sub(title.top)?;
     if unit < 4
         || title.left >= title.right
@@ -705,7 +796,7 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
         "panel top edge",
     )?;
 
-    let category_region = sidebar_region(image, left, right, seam, unit)?;
+    let category_region = sidebar(image, left, right, seam, unit)?;
     let viewport_bottom = category_region.bottom;
     let bottom = boundary(
         strongest_row_edge(
@@ -727,7 +818,11 @@ fn panel_bounds(image: &Screenshot, title: TitleAnchor) -> Option<HdvPanel> {
             bottom,
         },
         category_region,
-        scrollbar: find_scrollbar(image, category_region, seam, unit),
+        scrollbar: if category_scrollbar {
+            find_scrollbar(image, category_region, seam, unit)
+        } else {
+            None
+        },
     })
 }
 
@@ -1137,6 +1232,61 @@ mod tests {
                 panel.results.bottom.abs_diff(top + 160 * scale) <= (title.bottom - title.top) / 4
             );
             assert!(panel.observe(&image).is_ok());
+            assert!(CachedPanel::new(&fixture(false), title, true).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn icon_filters_do_not_hide_the_persistent_item_divider() -> Result<()> {
+        for (left, top, scale) in [(12, 12, 1), (80, 46, 2)] {
+            let width = left + 410 * scale;
+            let height = top + 410 * scale;
+            let title = Rect {
+                left: left + 160 * scale,
+                right: left + 240 * scale,
+                top: top + 5 * scale,
+                bottom: top + 14 * scale,
+            };
+            let fixture = |footer: bool| {
+                Screenshot::fixture(width, height, |x, y| {
+                    let outside = [180, 160, 100];
+                    if x < left || y < top || x >= left + 390 * scale || y >= top + 395 * scale {
+                        return outside;
+                    }
+                    if x >= title.left && x < title.right && y >= title.top && y < title.bottom {
+                        return [255, 255, 255];
+                    }
+                    let (x, y) = ((x - left) / scale, (y - top) / scale);
+                    match y {
+                        0..18 => [110, 110, 140],
+                        18..40 => [36, 38, 57],
+                        // An icon covers the normal detector's reference column.
+                        135..180 if (20..40).contains(&x) => [48, 51, 83],
+                        // Accordion dividers are not shared with the item results.
+                        270 | 300 | 330 if x < 125 => [78, 80, 106],
+                        370 if footer && x < 125 => [78, 80, 106],
+                        370.. if footer => [58, 61, 87],
+                        _ if x < 125 => [58, 61, 87],
+                        _ if (70..370).contains(&y) && (y - 70) % 38 < 34 && x > 135 => {
+                            [42, 44, 75]
+                        }
+                        _ => [29, 32, 52],
+                    }
+                })
+            };
+            let image = fixture(true);
+            let panel = CachedPanel::new(&image, title, true)?;
+            assert_eq!(panel.results.left, left + 125 * scale);
+            assert_eq!(panel.results.bottom, top + 370 * scale);
+            assert!(panel.track.is_none());
+            assert!(panel.observe(&image).is_ok());
+            assert!(!crate::scan::items::card_rows(
+                &image,
+                panel.results,
+                title.bottom - title.top,
+            )
+            .is_empty());
             assert!(CachedPanel::new(&fixture(false), title, true).is_err());
         }
         Ok(())
