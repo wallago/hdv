@@ -289,17 +289,16 @@ export function calculate(
     if (recipe) crafts.push({ ...deal, recipe });
     else splits.push(deal);
   }
+  // Split only one step down, even when a smaller lot has a better margin.
   for (const group of byItem.values()) {
-    if (group.length < 2) stats.splits.incomplete++;
-    for (const offer of group)
-      for (const sale of group) {
-        if (sale.lot_size < offer.lot_size && sellable(sale))
-          add(
-            { cost: offer.price, buys: [{ offer, count: 1 }] },
-            sale,
-            offer.lot_size / sale.lot_size,
-          );
-      }
+    let paired = false;
+    for (const offer of group) {
+      const sale = group.find((row) => row.lot_size * 10 === offer.lot_size);
+      if (!sale) continue;
+      paired = true;
+      if (sellable(sale)) add({ cost: offer.price, buys: [{ offer, count: 1 }] }, sale, 10);
+    }
+    if (!paired) stats.splits.incomplete++;
   }
   for (const recipe of recipes) {
     if ((profile.jobs[recipe.job] ?? 0) < recipe.level) continue;
@@ -328,18 +327,28 @@ export function calculate(
       missing.set(id, entry);
     }
   }
-  // Profit per day until it has all sold. Under a day counts as one, so that
-  // tiny instant sales don't outrank real profit.
-  const perDay = (deal: Deal) => deal.profit / Math.max(1, deal.days ?? UNKNOWN_DAYS);
-  const rank = (a: Deal, b: Deal) =>
-    perDay(b) - perDay(a) ||
-    Number(b.verified) - Number(a.verified) ||
-    b.profit - a.profit ||
-    b.roi - a.roi;
   return {
     stats,
     crafts: crafts.sort(rank),
     splits: splits.sort(rank),
     missing: [...missing.values()].sort((a, b) => b.unlocks - a.unlocks || b.recipes - a.recipes),
   };
+}
+
+// Profit per day until it has all sold. Under a day counts as one, so that
+// tiny instant sales don't outrank real profit.
+const perDay = (deal: Deal) => deal.profit / Math.max(1, deal.days ?? UNKNOWN_DAYS);
+export const rank = (a: Deal, b: Deal) =>
+  perDay(b) - perDay(a) ||
+  Number(b.verified) - Number(a.verified) ||
+  b.profit - a.profit ||
+  b.roi - a.roi;
+
+export function demand(units: number | null) {
+  if (units === null) return "Unknown";
+  if (units > 1000) return "Very fast";
+  if (units >= 100) return "Fast";
+  if (units >= 10) return "OK";
+  if (units >= 1) return "Warning";
+  return "Forbidden";
 }

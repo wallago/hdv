@@ -28,10 +28,14 @@ apk OUT=".": install
     keystore="${ANDROID_KEYSTORE:-$HOME/.config/android-keys/hdv.jks}"
     test -f "$keystore" || fail "no key at $keystore: run \`just web::android-keystore\` first"
     if [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
-        read -rsp "Password of $keystore: " ANDROID_KEYSTORE_PASSWORD
+        IFS= read -rsp "Password of $keystore: " ANDROID_KEYSTORE_PASSWORD
         echo
         export ANDROID_KEYSTORE_PASSWORD
     fi
+
+    # Check credentials before spending time on Tauri and Gradle.
+    keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+        -alias hdv >/dev/null || fail "Cannot open signing alias hdv in $keystore. Check ANDROID_KEYSTORE or retry with env -u ANDROID_KEYSTORE_PASSWORD just apk from the repo root."
 
     # The Android project is generated, not committed: `tauri.conf.json` and
     # `src-tauri/icons/` are its sources.

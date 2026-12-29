@@ -174,7 +174,7 @@ test("lists first the items that complete a recipe on their own", () => {
 });
 
 test("ranks by profit per day, so a slow seller drops below a smaller fast one", () => {
-  const rows = [lot(1, 1, 100), lot(1, 1000, 15000), lot(2, 1, 400), lot(2, 100, 20000)];
+  const rows = [lot(1, 100, 10000), lot(1, 1000, 15000), lot(2, 10, 4000), lot(2, 100, 20000)];
   const market = (slow: number | null) =>
     calc(
       {
@@ -231,4 +231,16 @@ test("sells at the weekly average when today's price is above it", () => {
   const low = [{ item_id: 44, price: 11000 }];
   expect(calc(thin, 500000, true).crafts).toHaveLength(1);
   expect(calc({ ...thin, averages: low }, 500000, true).crafts).toHaveLength(0);
+});
+
+test("splits only into ten listings and never skips a missing lot size", () => {
+  const rows = [lot(1, 1, 100), lot(1, 10, 800), lot(1, 100, 6000), lot(1, 1000, 40000)];
+  const compare = (local: Lot[]) =>
+    calc({ local, checks: [], averages: [{ item_id: 1, price: 100 }] }, 500000, true);
+  const deals = compare(rows).splits;
+  expect(deals.map((d) => d.sale.lot_size).sort((a, b) => a - b)).toEqual([1, 10, 100]);
+  expect(deals.every((d) => d.listings === 10)).toBe(true);
+  const gap = compare(rows.filter((row) => row.lot_size === 1 || row.lot_size === 1000));
+  expect(gap.splits).toHaveLength(0);
+  expect(gap.stats.splits.incomplete).toBe(1);
 });
