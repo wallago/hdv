@@ -23,6 +23,10 @@ For Dofus inside fullscreen Xwayland, use the capture resolution and scale
 the left button for 80 ms by default. The standalone command leaves focus alone.
 The session launcher returns to Ghostty when the scan ends.
 
+By default, `hdv-session` rewinds the item list to the top. To scan from the
+current scroll position instead, run `hdv-session --no-top`. It also works
+with `--direct` or `--resume`.
+
 ### Timing and scrolling
 
 Both commands load `~/.config/hdv-scan/config.toml` (or the equivalent under

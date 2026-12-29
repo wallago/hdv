@@ -62,7 +62,21 @@ pub(crate) async fn run(args: &Args, options: Options, config: &SupabaseConfig) 
     if options.read.is_some() {
         return Err(Error::Config("Sessions require live capture".into()));
     }
-    pipeline::run(options, output, args.window_id, client, config).await
+    pipeline::run(options, output, args.window_id, args.no_top, client, config).await
+}
+
+/// Build the scanner command, preserving the default rewind unless explicitly disabled.
+fn scanner_command(output: &str, window_id: Option<u64>, no_top: bool) -> tokio::process::Command {
+    let mut scanner = tokio::process::Command::new("hdv-scan");
+    if let Some(id) = window_id {
+        scanner.arg("--window-id").arg(id.to_string());
+    }
+    scanner.args(["--output", output, "--scan-item", "-v"]);
+    if !no_top {
+        scanner.arg("--top");
+    }
+    scanner.kill_on_drop(true);
+    scanner
 }
 
 /// Start the scanner only when libpcap is listening. Drain even after a scanner failure.
@@ -70,6 +84,7 @@ async fn collect(
     mut options: Options,
     output: &str,
     window_id: Option<u64>,
+    no_top: bool,
     sender: mpsc::Sender<Record>,
 ) -> Result<std::process::ExitStatus> {
     let (ready, listening) = mpsc::channel();
@@ -81,15 +96,7 @@ async fn collect(
         tokio::task::spawn_blocking(move || listening.recv())
             .await?
             .map_err(|_| Error::Config("Capture did not start".into()))?;
-        let mut scanner = tokio::process::Command::new("hdv-scan");
-        if let Some(id) = window_id {
-            scanner.arg("--window-id").arg(id.to_string());
-        }
-        let status = scanner
-            .args(["--output", output, "--scan-item", "--top", "-v"])
-            .kill_on_drop(true)
-            .status()
-            .await?;
+        let status = scanner_command(output, window_id, no_top).status().await?;
         // Let the final response reach the capture loop before closing its channel.
         tokio::time::sleep(Duration::from_millis(500)).await;
         Ok::<_, Error>(status)
@@ -270,6 +277,17 @@ fn publish(
 mod tests {
     use super::*;
     use crate::upload::Lot;
+
+    #[test]
+    fn scanner_rewinds_only_by_default() {
+        for no_top in [false, true] {
+            let cmd = scanner_command("auto", Some(5), no_top);
+            let args = cmd.as_std().get_args().collect::<Vec<_>>();
+            assert_eq!(args.contains(&std::ffi::OsStr::new("--top")), !no_top);
+            assert!(args.contains(&std::ffi::OsStr::new("--scan-item")));
+            assert!(args.contains(&std::ffi::OsStr::new("--window-id")));
+        }
+    }
 
     #[test]
     fn market_view_preserves_total_and_checks_each_quantity() -> Result<()> {

@@ -68,6 +68,7 @@ pub(super) async fn run(
     options: Options,
     output: &str,
     window_id: Option<u64>,
+    no_top: bool,
     client: Client,
     config: &SupabaseConfig,
 ) -> Result<()> {
@@ -93,7 +94,7 @@ pub(super) async fn run(
     let astrub =
         tokio::task::spawn_blocking(move || astrub_waves(&client, ready, device.as_deref()));
 
-    let outcome = collect(options, output, window_id, records).await;
+    let outcome = collect(options, output, window_id, no_top, records).await;
     let partial = !matches!(&outcome, Ok(status) if status.success());
     // Save the final snapshot before waiting for slow network requests.
     let journal = journal.await;
