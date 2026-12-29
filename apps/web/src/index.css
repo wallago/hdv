@@ -426,6 +426,24 @@ input {
   margin: 0;
   accent-color: var(--accent);
 }
+.filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 0;
+  color: var(--text);
+}
+.filter select {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--accent-bis);
+  border-radius: 8px;
+}
 .offers article {
   background: var(--panel);
   margin: 12px 0;

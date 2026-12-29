@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBackend } from "./backend";
 import { Offers, Verify } from "./components/Offers";
 import { Pager } from "./components/Pager";
+import { ProfessionFilter } from "./components/ProfessionFilter";
 import { Settings, saveChoice, savedChoice } from "./components/Settings";
 import { SignIn } from "./components/SignIn";
 import { itemNames } from "./item-names";
-import { calculate, catalogue, evidence, type Recipe, type Snapshot } from "./market";
+import { calculate, catalogue, evidence, type Job, type Recipe, type Snapshot } from "./market";
 import type { Backend, NameLookup } from "./moves";
 import { availableBudget, professions } from "./profile";
 
@@ -67,6 +68,7 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
   const [now, setNow] = useState(Date.now);
   const [checked, setChecked] = useState(0);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [picked, setPicked] = useState<Job | null>(null);
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const token = ++request.current;
@@ -119,6 +121,14 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
     () => calculate(rows, recipes, profile, budget, !verifiedOnly),
     [rows, recipes, profile, budget, verifiedOnly],
   );
+  // A profession taken out of the settings no longer filters anything.
+  const job = picked && jobs[picked] ? picked : null;
+  // Only the Crafts page is filtered: Verify keeps every missing price.
+  const crafts = useMemo(() => {
+    if (!job) return result;
+    const own = recipes.filter((recipe) => recipe.job === job);
+    return calculate(rows, own, profile, budget, !verifiedOnly);
+  }, [result, job, rows, recipes, profile, budget, verifiedOnly]);
   const newest = useMemo(() => newestPrice(snapshot), [snapshot]);
   const message = error
     ? "Could not load scans. Pull down to retry."
@@ -145,13 +155,22 @@ function Dashboard({ api, names }: { api: Backend; names: NameLookup }) {
               ) : message ? (
                 <p>{message}</p>
               ) : (
-                <Offers
-                  names={names}
-                  deals={result.crafts}
-                  counts={result.stats.crafts}
-                  kind="crafts"
-                  verifiedOnly={verifiedOnly}
-                />
+                <>
+                  <ProfessionFilter
+                    jobs={jobs}
+                    deals={result.crafts}
+                    value={job}
+                    onChange={setPicked}
+                  />
+                  <Offers
+                    key={job}
+                    names={names}
+                    deals={crafts.crafts}
+                    counts={crafts.stats.crafts}
+                    kind="crafts"
+                    verifiedOnly={verifiedOnly}
+                  />
+                </>
               )}
             </>
           ),

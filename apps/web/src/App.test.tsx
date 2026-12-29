@@ -220,3 +220,60 @@ test("a craft says whether the crafted item or a resource needs checking", async
   show(14, 14);
   expect(await screen.findByText("To check: crafted item + 1 of 2 resources")).toBeTruthy();
 });
+
+test("crafts can be narrowed to one profession", async () => {
+  const jobs = { Forgeron: 7, Paysan: 7, Mineur: 7 };
+  localStorage.setItem(
+    "hdv.choice",
+    JSON.stringify({ profile: { wallet: 500000, reserve: 0, jobs } }),
+  );
+  const row = (resultId: number, name: string, ingredient: number) => ({
+    resultId,
+    resultName: { fr: name },
+    resultLevel: 7,
+    ingredientIds: [ingredient],
+    quantities: [1],
+  });
+  // Forgeron 11, Paysan 28; the bread's second recipe has no ingredient price.
+  const rows: Record<string, unknown[]> = {
+    11: [row(44, "Test sword", 1)],
+    28: [row(45, "Test bread", 1), row(45, "Costly bread", 99)],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const data = rows[new URL(url).searchParams.get("jobId") ?? ""] ?? [];
+      return Response.json({ skip: 0, total: data.length, data });
+    }),
+  );
+  const api = fake();
+  const snapshot = await api.snapshot();
+  const seen_at = new Date(Date.now() - 1000).toISOString();
+  api.snapshot = async () => ({
+    ...snapshot,
+    local: [...snapshot.local, { item_id: 45, lot_size: 1, price: 1200, seen_at }],
+    averages: [...snapshot.averages, { item_id: 45, price: 1200 }],
+  });
+  render(<App backend={api} names={names} />);
+  expect(await screen.findByRole("option", { name: "All · 2" })).toBeTruthy();
+  expect(await screen.findByRole("option", { name: "Paysan · 1" })).toBeTruthy();
+  const pick = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Profession"), { target: { value } });
+
+  pick("Forgeron");
+  expect(screen.getByText("Test sword")).toBeTruthy();
+  expect(screen.queryByText("Test bread")).toBeNull();
+  expect(screen.queryByText(/sale prices for 1 recipe/)).toBeNull();
+
+  pick("Paysan");
+  expect(screen.getByText("Test bread")).toBeTruthy();
+  expect(screen.queryByText("Test sword")).toBeNull();
+  expect(screen.getByText(/sale prices for 1 recipe/)).toBeTruthy();
+
+  pick("Mineur");
+  expect(screen.getByText(/No recipes to compare yet/)).toBeTruthy();
+
+  pick("");
+  expect(screen.getByText("Test sword")).toBeTruthy();
+  expect(screen.getByText("Test bread")).toBeTruthy();
+});
