@@ -1,6 +1,12 @@
 //! The HTTP call to Supabase.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use ureq::{
     Agent,
@@ -12,6 +18,21 @@ use super::{Batch, Sink};
 /// How long one upload may take before it counts as failed.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Pause between Astrub requests until it answers "too many requests".
+const PAUSE_MS: u64 = 250;
+
+/// Longest pause between Astrub requests, however often it refuses one.
+const MAX_PAUSE_MS: u64 = 2000;
+
+/// How many times one refused Astrub request is sent again.
+const RETRIES: u32 = 3;
+
+/// First wait before a retry when Astrub names none. It doubles each time.
+const BACKOFF: Duration = Duration::from_secs(5);
+
+/// Longest wait Astrub may ask for before the request counts as failed.
+const MAX_WAIT: Duration = Duration::from_secs(60);
+
 /// Posts batches to the `ingest` function of a Supabase project, through its
 /// REST API (`/rest/v1/rpc/ingest`).
 pub(crate) struct Client {
@@ -21,6 +42,10 @@ pub(crate) struct Client {
     endpoint: String,
     /// Secret key, sent as `apikey`.
     key: String,
+    /// Current pause between Astrub requests, in milliseconds.
+    pause_ms: AtomicU64,
+    /// First wait before a retry, shortened by the tests.
+    backoff: Duration,
 }
 
 impl std::fmt::Debug for Client {
@@ -62,6 +87,8 @@ impl Client {
             agent,
             endpoint: format!("{}/rest/v1/rpc/ingest", url.trim_end_matches('/')),
             key: key.to_owned(),
+            pause_ms: AtomicU64::new(PAUSE_MS),
+            backoff: BACKOFF,
         }
     }
 }
@@ -69,14 +96,46 @@ impl Client {
 impl Client {
     /// Read public prices without attaching any database credentials.
     pub(crate) fn history(&self, item: u64) -> Result<serde_json::Value, String> {
-        let response = self
-            .agent
-            .get(format!(
-                "https://www.astrub.net/api/history.php?server_id=3&item_id={item}"
-            ))
-            .call()
-            .map_err(|e| e.to_string())?;
-        Self::json(response)
+        let url = format!("https://www.astrub.net/api/history.php?server_id=3&item_id={item}");
+        self.retry(|| self.agent.get(&url).call())
+    }
+
+    /// Leave Astrub some time before the next request.
+    pub(crate) fn pause(&self) {
+        std::thread::sleep(Duration::from_millis(self.pause_ms.load(Ordering::Relaxed)));
+    }
+
+    /// Send an Astrub request, again after a wait while it answers "too many
+    /// requests". Each refusal also doubles the pause for the rest of the run.
+    fn retry(
+        &self,
+        send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<serde_json::Value, String> {
+        let mut backoff = self.backoff;
+        for _ in 0..RETRIES {
+            let response = send().map_err(|e| e.to_string())?;
+            if response.status() != ureq::http::StatusCode::TOO_MANY_REQUESTS {
+                return Self::json(response);
+            }
+            let pause = self.pause_ms.load(Ordering::Relaxed);
+            self.pause_ms
+                .store((pause * 2).min(MAX_PAUSE_MS), Ordering::Relaxed);
+            let wait = response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+                .map_or(backoff, Duration::from_secs);
+            if wait > MAX_WAIT {
+                return Err(format!(
+                    "HTTP {}, retry after {} s",
+                    response.status(),
+                    wait.as_secs()
+                ));
+            }
+            std::thread::sleep(wait);
+            backoff *= 2;
+        }
+        Self::json(send().map_err(|e| e.to_string())?)
     }
 
     /// Send only public observation fields, without the Supabase key.
@@ -86,17 +145,17 @@ impl Client {
 
     /// Reject application errors even when the HTTP request succeeded.
     fn post_observation(&self, url: &str, body: &serde_json::Value) -> Result<(), String> {
-        let response = self
-            .agent
-            .post(url)
-            .header(
-                "User-Agent",
-                concat!("hdv-sniffer/", env!("CARGO_PKG_VERSION")),
-            )
-            .content_type("application/json")
-            .send(body.to_string())
-            .map_err(|e| e.to_string())?;
-        let reply = Self::json(response)?;
+        let body = body.to_string();
+        let reply = self.retry(|| {
+            self.agent
+                .post(url)
+                .header(
+                    "User-Agent",
+                    concat!("hdv-sniffer/", env!("CARGO_PKG_VERSION")),
+                )
+                .content_type("application/json")
+                .send(&body)
+        })?;
         if reply["ok"] != true {
             return Err(reply["error"]
                 .as_str()
@@ -240,7 +299,7 @@ mod tests {
         for (status, response, success) in [
             ("200 OK", r#"{"ok":true}"#, true),
             ("200 OK", r#"{"ok":false}"#, false),
-            ("429 Too Many Requests", r#"{"ok":true}"#, false),
+            ("503 Service Unavailable", r#"{"ok":true}"#, false),
         ] {
             let (url, server) = serve_once(status, response)?;
             let client = Client::new(&url, "private-key");
@@ -250,6 +309,81 @@ mod tests {
             assert!(request.starts_with("POST / "));
             assert!(request.ends_with(&body.to_string()));
             assert!(!request.contains("private-key"));
+        }
+        Ok(())
+    }
+
+    /// Answers one connection per reply, in order, and returns the bodies received.
+    fn serve(
+        replies: Vec<&'static str>,
+    ) -> std::io::Result<(String, thread::JoinHandle<Vec<String>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let handle = thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for reply in replies {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                bodies.push(String::from_utf8_lossy(&body).into_owned());
+                let _ = reader.get_mut().write_all(reply.as_bytes());
+            }
+            bodies
+        });
+        Ok((url, handle))
+    }
+
+    /// A refusal that names no wait.
+    const REFUSED: &str =
+        "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+    /// A client that retries without slowing the tests down.
+    fn impatient(url: &str) -> Client {
+        Client {
+            backoff: Duration::from_millis(1),
+            ..Client::new(url, "private-key")
+        }
+    }
+
+    #[test]
+    fn a_refused_observation_is_sent_again_and_slows_the_rest() -> std::io::Result<()> {
+        let accepted =
+            "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"ok\":true}";
+        let (url, server) = serve(vec![REFUSED, REFUSED, accepted])?;
+        let client = impatient(&url);
+        let body = serde_json::json!({"event_id":"same"});
+        assert_eq!(client.post_observation(&url, &body), Ok(()));
+        assert_eq!(server.join().unwrap_or_default(), vec![body.to_string(); 3]);
+        assert_eq!(client.pause_ms.load(Ordering::Relaxed), PAUSE_MS * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_refusals_and_long_waits_fail() -> std::io::Result<()> {
+        let long = "HTTP/1.1 429 Too Many Requests\r\nretry-after: 3600\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        for replies in [vec![REFUSED; 4], vec![long]] {
+            let sent = replies.len();
+            let (url, server) = serve(replies)?;
+            let client = impatient(&url);
+            let result = client.post_observation(&url, &serde_json::json!({}));
+            assert!(
+                matches!(&result, Err(error) if error.starts_with("HTTP 429")),
+                "{result:?}"
+            );
+            assert_eq!(server.join().unwrap_or_default().len(), sent);
         }
         Ok(())
     }
