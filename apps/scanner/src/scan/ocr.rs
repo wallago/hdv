@@ -44,8 +44,12 @@ async fn recognize_with_layout(
     let write_image = async move { stdin.write_all(image).await };
     let (written, output) = tokio::join!(write_image, child.wait_with_output());
     let result = parse_output(program, &output?)?;
-    written?;
-    Ok(result)
+    // A program may exit without reading the whole image; its status, checked
+    // above, says whether that was a failure.
+    match written {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(result),
+    }
 }
 
 /// Checks Tesseract's exit status and parses its TSV response.
@@ -154,5 +158,19 @@ mod tests {
     #[test]
     fn rejects_malformed_rows() {
         assert!(parse_tsv("header\n5\t1\tbroken").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_program_that_exits_without_reading_the_image_is_judged_by_its_status() {
+        // Larger than a pipe's buffer, so the write always outlives the reader.
+        let image = vec![0; 1 << 20];
+        assert!(matches!(
+            recognize("true", "fra", &image).await,
+            Ok(result) if result.lines.is_empty()
+        ));
+        assert!(matches!(
+            recognize("false", "fra", &image).await,
+            Err(Error::Command { .. })
+        ));
     }
 }
