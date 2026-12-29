@@ -198,6 +198,14 @@ export interface Deal extends Basket {
   recipe?: Recipe;
 }
 
+/** An item without a usable price, and the recipes waiting for it. */
+export interface Missing {
+  id: number;
+  recipes: number;
+  /** Recipes where it is the only price missing. */
+  unlocks: number;
+}
+
 // With decimal pack sizes, ten smaller packs can replace a larger pack.
 // Try both rounding up and filling the remainder with smaller packs.
 export function buy(offers: Offer[], quantity: number): Basket | null {
@@ -240,8 +248,8 @@ export function calculate(
   const stats = {
     items: byItem.size,
     lots: [...byItem.values()].reduce((sum, group) => sum + group.length, 0),
-    crafts: { incomplete: 0, overBudget: 0, unprofitable: 0 },
-    splits: { incomplete: 0, overBudget: 0, unprofitable: 0 },
+    crafts: { incomplete: 0, untrusted: 0, overBudget: 0, unprofitable: 0 },
+    splits: { incomplete: 0, untrusted: 0, overBudget: 0, unprofitable: 0 },
   };
   // A sale counts only at a price the item really sells for: troll
   // listings (5 000 015 K for a paint) and items with no chart are left out.
@@ -256,7 +264,7 @@ export function calculate(
     const average = Math.round((sale.average ?? sale.price) * sale.lot_size);
     return Math.max(1, Math.min(sale.price, average));
   }
-  const missing = new Map<number, number>();
+  const missing = new Map<number, Missing>();
   function add(basket: Basket, sale: Offer, listings: number, recipe?: Recipe) {
     const price = realistic(sale);
     const fee = Math.floor(price / 50) * listings;
@@ -295,7 +303,12 @@ export function calculate(
   }
   for (const recipe of recipes) {
     if ((profile.jobs[recipe.job] ?? 0) < recipe.level) continue;
-    const sale = byItem.get(recipe.id)?.find((row) => row.lot_size === 1 && sellable(row));
+    const sale = byItem.get(recipe.id)?.find((row) => row.lot_size === 1);
+    // The price is there but nobody pays it, so scanning again rarely helps.
+    if (sale && !sellable(sale)) {
+      stats.crafts.untrusted++;
+      continue;
+    }
     const basket: Basket = { buys: [], cost: 0 };
     const absent = new Set<number>();
     if (!sale) absent.add(recipe.id);
@@ -308,7 +321,12 @@ export function calculate(
     }
     if (!absent.size && sale) add(basket, sale, 1, recipe);
     if (absent.size) stats.crafts.incomplete++;
-    for (const id of absent) missing.set(id, (missing.get(id) ?? 0) + 1);
+    for (const id of absent) {
+      const entry = missing.get(id) ?? { id, recipes: 0, unlocks: 0 };
+      entry.recipes++;
+      if (absent.size === 1) entry.unlocks++;
+      missing.set(id, entry);
+    }
   }
   // Profit per day until it has all sold. Under a day counts as one, so that
   // tiny instant sales don't outrank real profit.
@@ -322,6 +340,6 @@ export function calculate(
     stats,
     crafts: crafts.sort(rank),
     splits: splits.sort(rank),
-    missing: [...missing].sort((a, b) => b[1] - a[1]),
+    missing: [...missing.values()].sort((a, b) => b.unlocks - a.unlocks || b.recipes - a.recipes),
   };
 }
