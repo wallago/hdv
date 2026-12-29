@@ -100,7 +100,7 @@ export function Offers({
           <p className="hint">
             {kind === "crafts"
               ? `Missing ingredient or ×1 sale prices for ${counts.incomplete} ${counts.incomplete === 1 ? "recipe" : "recipes"}.`
-              : `Only one lot size available for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}.`}
+              : `No pair of lot sizes with a 10× ratio for ${counts.incomplete} ${counts.incomplete === 1 ? "item" : "items"}.`}
           </p>
         )}
         {counts.untrusted > 0 && (

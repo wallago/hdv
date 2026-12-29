@@ -174,7 +174,7 @@ options. Each row is an alternative, so buying several can exceed your budget.
 - **Crafts** loads recipes from DofusDB and prices one finished item at ×1.
   The shopping list combines whole lots to cover each ingredient. You pay
   for leftovers and repeated lots are assumed available at the same price.
-- **Split lots** compares one large lot with every available smaller size.
+- **Split lots** only suggests ten listings of the next smaller size (×1000 → ×100, ×100 → ×10 or ×10 → ×1).
   Splitting ×100 into ten ×10 listings incurs ten separate fees.
 
 Sales count at today's cheapest price or the item's average over the last week, whichever is

@@ -289,17 +289,16 @@ export function calculate(
     if (recipe) crafts.push({ ...deal, recipe });
     else splits.push(deal);
   }
+  // Split only one step down, even when a smaller lot has a better margin.
   for (const group of byItem.values()) {
-    if (group.length < 2) stats.splits.incomplete++;
-    for (const offer of group)
-      for (const sale of group) {
-        if (sale.lot_size < offer.lot_size && sellable(sale))
-          add(
-            { cost: offer.price, buys: [{ offer, count: 1 }] },
-            sale,
-            offer.lot_size / sale.lot_size,
-          );
-      }
+    let paired = false;
+    for (const offer of group) {
+      const sale = group.find((row) => row.lot_size * 10 === offer.lot_size);
+      if (!sale) continue;
+      paired = true;
+      if (sellable(sale)) add({ cost: offer.price, buys: [{ offer, count: 1 }] }, sale, 10);
+    }
+    if (!paired) stats.splits.incomplete++;
   }
   for (const recipe of recipes) {
     if ((profile.jobs[recipe.job] ?? 0) < recipe.level) continue;
