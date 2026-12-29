@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.12 - 2026-12-29
+
+### 🚀 Features
+
+- *(sniffer)* Synchronize scan waves in parallel  by @wallago in [#65](https://github.com/wallago/hdv/pull/65)
+- *(sniffer)* Make the pause between Astrub requests a setting  by @wallago in [#63](https://github.com/wallago/hdv/pull/63)
+- *(web)* Add mobile market overview, demand tiers and Android test builds  by @wallago in [#69](https://github.com/wallago/hdv/pull/69)
+
+### 🐛 Bug Fixes
+
+- *(web)* Space the fold-out arrow from its label on every page  by @wallago in [#70](https://github.com/wallago/hdv/pull/70)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.11...v0.1.12
+
 ## 0.1.11 - 2026-12-29
 
 ### 🚀 Features
