@@ -13,8 +13,10 @@ inside the sidebar.
 
 ## Usage
 
-Open the HDV results and run `hdv-scan --scan-item` or press Enter in
-`hdv-session`. Switch to the game within five seconds of the prompt.
+For a standalone scan, open the HDV results and run `hdv-scan --scan-item`.
+For live price prediction, start `hdv-session`, press Enter and switch to
+Dofus. Open or reopen the HDV during the five-second countdown so the
+sniffer can receive the average price table. Keep the results visible.
 The scanner reads the focused window and output, then checks focus before
 input. Optional `--window-id` and `--output` filters only restrict selection.
 
@@ -66,14 +68,31 @@ their state before scrolling. It retries visibly unchecked boxes once.
 The text summary lists discovered categories and the stop reason. Use
 `-v` to see each page, selection, and verification.
 
-The first confirmed chart button anchors the left panel's average price row.
-Later items reuse the label pixels and search that row for a graph immediately
-after the gold kama symbol. The graph can move horizontally with the price.
-If the price strip is unchanged, the icon is missing, or the chart fails
-to open, the scanner waits 250 ms and reads the price again with OCR on a
-fresh capture. It retries only with a verified icon. A missing chart is
-skipped while the HDV remains visible. Losing focus or failing to close an open chart
-still stops the scan.
+### Chart prediction
+
+During a session the sniffer sends item and history responses through a
+private Unix socket. It looks up each average on the same connection.
+The scanner ignores responses captured before the click and rejects
+conflicting item IDs. A matching response leaves up to 20 ms for rendering
+within the configured refresh window. Missing events use the usual wait.
+
+The first successful visual chart opening for each price format teaches
+the scanner its center. For example, `300 000 000` has nine digits and two
+spaces. Further prices with the same format reuse the measured position
+without an item screenshot or price OCR. This assumes similar digit widths.
+A prediction cannot confirm icon presence. If it misses, the scanner
+discards that position and checks the item visually.
+
+Standalone scans, missing averages and unknown formats use the gold Kama
+symbol and graph strokes in the item capture. Uncertain detections fall
+back to price OCR. The chart header and close control still receive visual
+checks, even when a matching history response arrives. Page OCR preserves
+item names and resume keys.
+
+At the end, `Scan timing` reports item-loop duration, OCR calls and time,
+selection and history replies, available averages, predictions, misses,
+item captures and time spent in the response windows. If `averages` is
+zero, check whether the HDV was opened after capture started.
 
 The item scan visits fully visible cards and skips items already visited.
 It checks for movement after scrolling to detect the end. When a chart

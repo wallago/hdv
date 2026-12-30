@@ -98,6 +98,25 @@ async fn collect(
     sender: mpsc::Sender<Record>,
 ) -> Result<std::process::ExitStatus> {
     let (ready, listening) = mpsc::channel();
+    let mut scanner = scanner_command(output, window_id, no_top);
+    // Private socket pair inherited as stdin. No filesystem endpoint or daemon.
+    match std::os::unix::net::UnixDatagram::pair().and_then(|(writer, reader)| {
+        writer.set_nonblocking(true)?;
+        Ok((writer, reader))
+    }) {
+        Ok((writer, reader)) => {
+            options.hints = Some(Arc::new(writer));
+            scanner
+                .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+                    reader,
+                )))
+                .env("HDV_HINTS", "1");
+            tracing::info!(
+                "Open or reopen the HDV during the focus countdown to capture average prices"
+            );
+        }
+        Err(error) => tracing::warn!(%error, "No live hints, using visual scanning"),
+    }
     options.records = Some(sender);
     options.ready = Some(ready);
     let stop = Arc::new(AtomicBool::new(false));
@@ -106,7 +125,7 @@ async fn collect(
         tokio::task::spawn_blocking(move || listening.recv())
             .await?
             .map_err(|_| Error::Config("Capture did not start".into()))?;
-        let status = scanner_command(output, window_id, no_top).status().await?;
+        let status = scanner.status().await?;
         // Let the final response reach the capture loop before closing its channel.
         tokio::time::sleep(Duration::from_millis(500)).await;
         Ok::<_, Error>(status)

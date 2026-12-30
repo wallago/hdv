@@ -77,6 +77,8 @@ impl Default for CaptureConfig {
 /// Everything one capture run needs, from the config and the command line.
 #[derive(Clone, Debug)]
 pub(crate) struct Options {
+    /// Optional nonblocking, session-local scanner feed.
+    pub(crate) hints: Option<Arc<std::os::unix::net::UnixDatagram>>,
     /// Notify the scanner only after the capture filter is installed.
     pub(crate) ready: Option<std::sync::mpsc::Sender<()>>,
     /// Interface and port.
@@ -114,6 +116,7 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
         .clone_from(&options.config.averages_message);
     sniffer.averages_csv.clone_from(&options.averages_csv);
     sniffer.records.clone_from(&options.records);
+    sniffer.hints.clone_from(&options.hints);
     if let Some(path) = &options.read {
         tracing::info!("Reading {} ({filter})", path.display());
         let mut cap = Capture::from_file(path)?;
@@ -234,6 +237,10 @@ struct Sniffer {
     now: i64,
     /// Renamed messages already reported, as `(config key, name)`.
     renames: std::collections::HashSet<(&'static str, String)>,
+    /// Optional scanner feed. Dropped hints never delay persistence.
+    hints: Option<Arc<std::os::unix::net::UnixDatagram>>,
+    /// Latest average table per server-to-client connection.
+    prices_by_flow: HashMap<(Endpoint, Endpoint), HashMap<u64, u64>>,
     /// The last average table sent, not to send the same one twice.
     last_averages: Vec<(u64, u64)>,
     /// Running counters.
@@ -251,6 +258,8 @@ impl Sniffer {
             averages_csv: None,
             records: None,
             now: 0,
+            hints: None,
+            prices_by_flow: HashMap::new(),
             last_averages: Vec::new(),
             renames: std::collections::HashSet::new(),
             streams: HashMap::new(),
@@ -265,6 +274,10 @@ impl Sniffer {
             return;
         };
         let key = (segment.from, segment.to);
+        if segment.rst || segment.syn || segment.fin {
+            self.prices_by_flow.remove(&key);
+            self.prices_by_flow.remove(&(key.1, key.0));
+        }
         if segment.rst {
             self.streams.remove(&key);
             return;
@@ -335,12 +348,18 @@ impl Sniffer {
             self.stats.resyncs += 1;
         }
         for (len, fields) in frames {
-            self.frame(direction, len, &fields);
+            self.frame(key, direction, len, &fields);
         }
     }
 
     /// Logs one decoded frame.
-    fn frame(&mut self, direction: Direction, len: usize, fields: &[proto::Field]) {
+    fn frame(
+        &mut self,
+        key: &(Endpoint, Endpoint),
+        direction: Direction,
+        len: usize,
+        fields: &[proto::Field],
+    ) {
         self.stats.frames += 1;
         self.stats.decoded += 1;
         let names: Vec<&str> = proto::texts(fields)
@@ -364,6 +383,9 @@ impl Sniffer {
 
         for found in hdv::prices(fields, &self.prices_message) {
             self.renamed(&found.name, Watched::Prices);
+            if direction == Direction::ToClient && self.hints.is_some() {
+                self.selection(key, &found.items);
+            }
             for item in found.items {
                 self.stats.prices += 1;
                 tracing::info!("HDV {item}");
@@ -379,6 +401,11 @@ impl Sniffer {
             let (Some(first), Some(last)) = (found.items.first(), found.items.last()) else {
                 continue;
             };
+            if direction == Direction::ToClient
+                && found.items.iter().all(|day| day.item == first.item)
+            {
+                self.hint("history", key.1.port, first.item, 0);
+            }
             self.stats.history += found.items.len();
             tracing::info!(
                 "HDV item {} history: {} days, average {} and {} sold on the last one",
@@ -416,6 +443,10 @@ impl Sniffer {
         }
         for found in hdv::averages(fields, &self.averages_message) {
             self.renamed(&found.name, Watched::Averages);
+            if direction == Direction::ToClient && self.hints.is_some() {
+                self.prices_by_flow
+                    .insert(*key, found.items.iter().copied().collect());
+            }
             self.averages(&found.items);
         }
 
@@ -428,6 +459,32 @@ impl Sniffer {
                     paths.join(", "),
                     Tree(fields)
                 );
+            }
+        }
+    }
+
+    /// Associate a single-item reply with its own connection's average table.
+    fn selection(&self, key: &(Endpoint, Endpoint), items: &[hdv::ItemPrices]) {
+        // A list is not an acknowledgement of one clicked item.
+        let id = match items {
+            [item] => item.item,
+            _ => 0,
+        };
+        let price = self
+            .prices_by_flow
+            .get(key)
+            .and_then(|prices| prices.get(&id))
+            .copied()
+            .unwrap_or(0);
+        self.hint("item", key.1.port, id, price);
+    }
+
+    /// One short newline-terminated datagram per response, never per history day.
+    fn hint(&self, kind: &str, port: u16, item: u64, average: u64) {
+        if let Some(socket) = &self.hints {
+            let line = format!("{kind} {} {port} {item} {average}\n", self.now);
+            if let Err(error) = socket.send(line.as_bytes()) {
+                tracing::debug!(%error, "Dropped optional scanner hint");
             }
         }
     }
@@ -540,6 +597,35 @@ mod tests {
             port: 5555,
         };
         (client, server)
+    }
+
+    #[test]
+    fn hints_only_join_prices_on_the_same_connection() -> std::io::Result<()> {
+        let (client, server) = endpoints();
+        let (writer, reader) = std::os::unix::net::UnixDatagram::pair()?;
+        reader.set_nonblocking(true)?;
+        let mut sniffer = Sniffer::new(5555, vec![], "csrv".to_owned());
+        sniffer.hints = Some(Arc::new(writer));
+        sniffer.now = 1234;
+        sniffer
+            .prices_by_flow
+            .insert((server, client), HashMap::from([(17, 300_000_000)]));
+        let item = hdv::ItemPrices {
+            item: 17,
+            kind: None,
+            prices: vec![30],
+        };
+        let mut bytes = [0; 128];
+        sniffer.selection(&(server, client), std::slice::from_ref(&item));
+        let n = reader.recv(&mut bytes)?;
+        assert_eq!(&bytes[..n], b"item 1234 40000 17 300000000\n");
+        sniffer.selection(&(client, server), std::slice::from_ref(&item));
+        let n = reader.recv(&mut bytes)?;
+        assert_eq!(&bytes[..n], b"item 1234 5555 17 0\n");
+        sniffer.selection(&(server, client), &[item.clone(), item]);
+        let n = reader.recv(&mut bytes)?;
+        assert_eq!(&bytes[..n], b"item 1234 40000 0 0\n");
+        Ok(())
     }
 
     #[test]

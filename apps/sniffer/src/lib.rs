@@ -48,6 +48,7 @@ pub async fn run(args: &Args) -> Result<()> {
     }
     let mut options = Options {
         ready: None,
+        hints: None,
         config: capture_config,
         read: args.read.clone(),
         find: args.find.clone(),
