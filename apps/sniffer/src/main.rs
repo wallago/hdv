@@ -13,10 +13,19 @@ async fn main() {
     let under_journal = std::env::var_os("JOURNAL_STREAM").is_some();
     // Never enable third-party HTTP wire tracing: it can expose API keys.
     // The HDV prefix also includes the hdv_sniffer binary target.
-    let filter = Targets::new().with_target("hdv", args.log_level());
+    let level = if std::env::var_os("HDV_PANEL").is_some() {
+        tracing::Level::WARN
+    } else {
+        args.log_level()
+    };
+    let filter = Targets::new().with_target("hdv", level);
     let subscriber = tracing_subscriber::registry().with(filter);
     let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
-    if under_journal {
+    if std::env::var_os("HDV_PANEL").is_some() {
+        subscriber
+            .with(fmt.without_time().with_target(false).with_ansi(false))
+            .init();
+    } else if under_journal {
         subscriber.with(fmt.without_time().with_ansi(false)).init();
     } else {
         subscriber.with(fmt).init();

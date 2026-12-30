@@ -13,8 +13,22 @@ inside the sidebar.
 
 ## Usage
 
-Open the HDV results and run `hdv-scan --scan-item` or press Enter in
-`hdv-session`. Switch to the game within five seconds of the prompt.
+For a standalone scan, open the HDV results and run `hdv-scan --scan-item`.
+For a session, run `hdv-session` **before logging into Dofus**. Capture starts
+immediately. Log in, open the HDV and prepare your filters. When the panel
+shows **Press Enter when ready**, press Enter in the terminal and switch
+to Dofus within five seconds. Earlier Enter presses are ignored. Ctrl+C
+cancels the wait.
+
+By default the prompt requires a live average table. If already logged in,
+`hdv-session --use-cache` also accepts a recent table at startup. Without
+one it waits for login prices. The cache uses the configured world and port.
+
+To import an existing `averages-v1.json` **known to be from Draconiros**,
+run `env HDV_IMPORT_WORLD_ID=3 hdv-session --direct --use-cache` once.
+This preserves the original timestamp and file. If unsure, start before
+login to get a new table instead.
+
 The scanner reads the focused window and output, then checks focus before
 input. Optional `--window-id` and `--output` filters only restrict selection.
 
@@ -66,14 +80,59 @@ their state before scrolling. It retries visibly unchecked boxes once.
 The text summary lists discovered categories and the stop reason. Use
 `-v` to see each page, selection, and verification.
 
-The first confirmed chart button anchors the left panel's average price row.
-Later items reuse the label pixels and search that row for a graph immediately
-after the gold kama symbol. The graph can move horizontally with the price.
-If the price strip is unchanged, the icon is missing, or the chart fails
-to open, the scanner waits 250 ms and reads the price again with OCR on a
-fresh capture. It retries only with a verified icon. A missing chart is
-skipped while the HDV remains visible. Losing focus or failing to close an open chart
-still stops the scan.
+### Chart prediction
+
+During a session the sniffer sends item and history responses through a
+private Unix socket. It prefers the live table on the same connection.
+Without one, it uses the last login table in
+`$XDG_CACHE_HOME/hdv/averages-v2-3-5555.json` (normally under `~/.cache`)
+for up to 24 hours across gateway IP changes. Files are separated by the
+sniffer's `[capture] cache_world_id` (default 3 for Draconiros) and port.
+The sniffer cannot verify the active world from packets. Capture one world
+at a time and keep the configuration consistent with the logged-in world.
+This setting only scopes chart hints. Astrub still targets Draconiros.
+Cached values guide clicks only and are never
+uploaded or exported. Offline replay leaves the cache untouched.
+The scanner ignores responses captured before the click and rejects
+conflicting item IDs. With a sniffer connection the scanner waits up to
+250 ms for an item reply. The first matching reply shortens the remaining
+wait to at most 20 ms. Standalone and history waits still use `refresh_ms`.
+
+The first successful visual chart opening calibrates the current scan.
+The scanner measures the rendered French price label from that same frame
+and estimates how far the button moves with each digit and grouping space.
+For example, `300 000 000` has nine digits and two spaces. If the label
+width is uncertain, only previously measured formats are reused. The
+first visual check retries a conflicting price width before clicking.
+Successful predictions skip the item screenshot and price OCR. A prediction
+cannot confirm icon presence. A miss clears calibration and triggers a
+visual check. Start a new scan after changing display or UI scale.
+
+Standalone scans, missing averages and unknown formats use the gold Kama
+symbol and graph strokes in the item capture. Uncertain detections fall
+back to price OCR. The chart header and close control still receive visual
+checks, even when a matching history response arrives. Page OCR preserves
+item names and resume keys.
+
+### Session display
+
+`hdv-session` redraws a fixed panel four times per second in an interactive
+terminal. The page bar shows the current row on the visible page. The
+Supabase bar shows accepted waves out of the waves saved so far. Neither
+bar estimates the total number of items on the market.
+
+The scanner displays **Connected** only after receiving the socket greeting
+or a matching response. Matched item and history counts show actual replies
+within the response windows. A connection can work with zero average prices.
+In that case targeting stays visual. **Cache** shows the table size and age.
+**Lookups** counts cached, live and missing prices in the sniffer.
+**Averages** counts matches accepted by the scanner. Reopening the HDV alone may
+not resend the login table.
+
+Use `hdv-session --plain` for compact scrolling logs or `hdv-session --debug`
+for page lists, prices, sales, click coordinates and individual uploads.
+Both flags work with `--resume`. Redirected session output uses plain logs.
+The last scan counters remain available on a focus error.
 
 The item scan visits fully visible cards and skips items already visited.
 It checks for movement after scrolling to detect the end. When a chart
@@ -94,3 +153,21 @@ The final wave is flushed when capture stops, including after a scanner failure
 or cancellation. The terminal prints cumulative capture, database and Astrub
 totals after both workers drain. Wave journals under `$XDG_DATA_HOME/hdv/scans`
 are retained for recovery; failed waves are not automatically republished.
+
+### Diagnosing missed chart clicks
+
+Run this in the terminal before login. The filter keeps startup prompts and
+chart diagnostics visible while dropping packet logs.
+
+```sh
+hdv-session --direct --debug 2>&1 | grep --line-buffered -E 'HDV chart|Listening for average|press Enter|Switch to Dofus|ERROR|WARN' | tee hdv-chart.log
+```
+
+Each selection shows the sniffer ID, average (zero means unavailable),
+layout (digits, spaces) and the calibration source. Presses show the target
+in screenshot pixels and time since the item response. Only Xwayland
+checks the cursor position. Compare history matches with visual results.
+A recovered click reports the successful retry minus the prediction.
+Positive dx means the retry moved right, positive dy means down.
+A zero correction means the same coordinates worked on retry. It does
+not prove when the game finished rendering.

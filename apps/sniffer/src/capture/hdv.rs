@@ -64,7 +64,7 @@ impl std::fmt::Display for ItemPrices {
 
 /// Fewest entries a message needs to pass for the average price table when
 /// it's recognised by shape only. The real table lists thousands of items.
-const MIN_AVERAGES: usize = 100;
+pub(super) const MIN_AVERAGES: usize = 100;
 
 /// What one message held, and which type it came in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +84,7 @@ pub(crate) struct Found<T> {
 /// with at least [`MIN_AVERAGES`] entries, since Ankama renames messages
 /// with game updates.
 pub(crate) fn averages(fields: &[Field], type_name: &str) -> Vec<Found<(u64, u64)>> {
-    typed(fields)
+    let mut tables: Vec<_> = typed(fields)
         .into_iter()
         .filter_map(|(name, body)| {
             let entries: Vec<_> = body.iter().filter(|field| field.number == 3).collect();
@@ -101,7 +101,55 @@ pub(crate) fn averages(fields: &[Field], type_name: &str) -> Vec<Found<(u64, u64
                 items,
             })
         })
-        .collect()
+        .collect();
+    login_tables(fields, &mut tables);
+    tables
+}
+
+/// Login captures show repeated field 1 rows. The enclosing name may change.
+/// Require a whole table of distinct IDs, including rows with no price.
+fn login_tables(fields: &[Field], tables: &mut Vec<Found<(u64, u64)>>) {
+    if fields.len() >= MIN_AVERAGES
+        && let Some(items) = login_rows(fields)
+    {
+        tables.push(Found {
+            name: String::new(),
+            items,
+        });
+        return;
+    }
+    for field in fields {
+        if let Value::Message(inner, _) = &field.value {
+            login_tables(inner, tables);
+        }
+    }
+}
+
+/// Ignore omitted or zero prices, but reject malformed or duplicate rows.
+fn login_rows(fields: &[Field]) -> Option<Vec<(u64, u64)>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for field in fields.iter().filter(|f| f.number == 1) {
+        let Value::Message(row, _) = &field.value else {
+            return None;
+        };
+        let id = varint(row, 1)?;
+        if id == 0 || id > u64::from(u32::MAX) || !seen.insert(id) {
+            return None;
+        }
+        let price = match row.len() {
+            1 => continue,
+            2 => varint(row, 3)?,
+            _ => return None,
+        };
+        if price > u64::from(u32::MAX) {
+            return None;
+        }
+        if price > 0 {
+            items.push((id, price));
+        }
+    }
+    (items.len() >= MIN_AVERAGES).then_some(items)
 }
 
 /// Every typed message inside `fields`, at any depth, as its short type
@@ -987,6 +1035,31 @@ mod tests {
         .concat();
         let fields = decode(&any).unwrap();
         assert_eq!(prices(&fields, "jzs"), Vec::new());
+    }
+
+    #[test]
+    fn login_prices_match_the_market_and_require_a_table() {
+        let mut rows = vec![
+            0x0a, 5, 8, 0x91, 0x6b, 0x18, 11, 0x0a, 5, 8, 0x92, 0x6b, 0x18, 8, 0x0a, 6, 8, 0x93,
+            0x6b, 0x18, 0xea, 1, 0x0a, 4, 8, 0xfd, 0xad, 1,
+        ];
+        assert_eq!(averages(&decode(&rows).unwrap(), "isr"), Vec::new());
+        for id in 1..=97 {
+            rows.extend(bytes_field(
+                1,
+                &[int_field(1, id), int_field(3, 10)].concat(),
+            ));
+        }
+        let fields = decode(&bytes_field(2, &rows)).unwrap();
+        let tables = averages(&fields, "isr");
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].items.len(), 100);
+        assert_eq!(
+            &tables[0].items[..3],
+            &[(13713, 11), (13714, 8), (13715, 234)]
+        );
+        rows.extend_from_within(..7);
+        assert_eq!(averages(&decode(&rows).unwrap(), "isr"), Vec::new());
     }
 
     #[test]

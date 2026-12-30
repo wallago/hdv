@@ -125,6 +125,17 @@ fn timestamp() -> u32 {
 
 /// Move to a target and left-click after the requested delay.
 pub(crate) fn click(game: &Game, target: Target, settle_ms: u64, hold_ms: u64) -> Result<()> {
+    timed_click(game, target, settle_ms, hold_ms).map(drop)
+}
+
+/// Timestamp immediately before the press, after settling and focus checks.
+/// This uses the same epoch and units as libpcap.
+pub(crate) fn timed_click(
+    game: &Game,
+    target: Target,
+    settle_ms: u64,
+    hold_ms: u64,
+) -> Result<u128> {
     move_pointer(game, target, Action::Move)?;
     if let Some(number) = game.x_display {
         check_geometry(&x_query(number, &["getdisplaygeometry"])?, target.pixels)?;
@@ -142,7 +153,12 @@ pub(crate) fn click(game: &Game, target: Target, settle_ms: u64, hold_ms: u64) -
         }
     }
     game.check()?;
-    send_item_click(game.x_display, hold_ms, run_click, thread::sleep)
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    send_item_click(game.x_display, hold_ms, run_click, thread::sleep)?;
+    Ok(at)
 }
 
 /// Native Wayland windows use the compositor's left button.

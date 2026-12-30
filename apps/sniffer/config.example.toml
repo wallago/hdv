@@ -6,6 +6,9 @@
 interface = "any"
 # TCP port of the Dofus game server.
 port = 5555
+# Chart cache only. 3 is Draconiros. Use one world per capture.
+# This does not change the Astrub destination.
+cache_world_id = 3
 # Type name of the message carrying HDV prices. Prices are found by shape,
 # whatever the name; this only silences the log line saying it was renamed.
 # If prices stop showing, find the new message with

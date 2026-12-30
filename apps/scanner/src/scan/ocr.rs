@@ -1,6 +1,10 @@
 //! OCR through the Tesseract command-line interface.
 
-use std::process::Stdio;
+use std::{
+    process::Stdio,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
 
 use tokio::{io::AsyncWriteExt, process::Command};
 
@@ -8,6 +12,19 @@ use crate::{
     prelude::*,
     scan::types::{OcrLine, OcrResult, OcrWord},
 };
+
+/// Total Tesseract invocations in this process.
+static CALLS: AtomicU64 = AtomicU64::new(0);
+/// Time spent waiting for Tesseract in milliseconds.
+static MILLIS: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot for measuring OCR work during item scanning.
+pub(crate) fn totals() -> (u64, u64) {
+    (
+        CALLS.load(Ordering::Relaxed),
+        MILLIS.load(Ordering::Relaxed),
+    )
+}
 
 /// Runs Tesseract in TSV mode on encoded image bytes.
 pub(crate) async fn recognize(program: &str, language: &str, image: &[u8]) -> Result<OcrResult> {
@@ -30,6 +47,7 @@ async fn recognize_with_layout(
     image: &[u8],
     psm: &str,
 ) -> Result<OcrResult> {
+    let start = Instant::now();
     let mut child = Command::new(program)
         .args(["stdin", "stdout", "--psm", psm, "-l", language, "tsv"])
         .stdin(Stdio::piped())
@@ -43,6 +61,11 @@ async fn recognize_with_layout(
         .ok_or_else(|| Error::Ocr("could not open Tesseract stdin".to_string()))?;
     let write_image = async move { stdin.write_all(image).await };
     let (written, output) = tokio::join!(write_image, child.wait_with_output());
+    CALLS.fetch_add(1, Ordering::Relaxed);
+    MILLIS.fetch_add(
+        u64::try_from(start.elapsed().as_millis()).unwrap_or_default(),
+        Ordering::Relaxed,
+    );
     let result = parse_output(program, &output?)?;
     // A program may exit without reading the whole image; its status, checked
     // above, says whether that was a failure.

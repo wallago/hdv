@@ -1,6 +1,7 @@
 //! A single capture window with background wave synchronization.
 
 mod pipeline;
+mod startup;
 
 use std::{
     collections::BTreeMap,
@@ -81,7 +82,12 @@ fn scanner_command(output: &str, window_id: Option<u64>, no_top: bool) -> tokio:
     if let Some(id) = window_id {
         scanner.arg("--window-id").arg(id.to_string());
     }
-    scanner.args(["--output", output, "--scan-item", "-v"]);
+    scanner.args(["--output", output, "--scan-item"]);
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        scanner.arg("-vv");
+    } else if std::env::var_os("HDV_PANEL").is_none() {
+        scanner.arg("-v");
+    }
     if !no_top {
         scanner.arg("--top");
     }
@@ -97,16 +103,37 @@ async fn collect(
     no_top: bool,
     sender: mpsc::Sender<Record>,
 ) -> Result<std::process::ExitStatus> {
-    let (ready, listening) = mpsc::channel();
+    let (ready, listening) = tokio::sync::mpsc::unbounded_channel();
+    let mut scanner = scanner_command(output, window_id, no_top);
+    // Private socket pair inherited as stdin. No filesystem endpoint or daemon.
+    match std::os::unix::net::UnixDatagram::pair().and_then(|(writer, reader)| {
+        writer.set_nonblocking(true)?;
+        Ok((writer, reader))
+    }) {
+        Ok((writer, reader)) => {
+            if let Err(error) = writer.send(b"ready\n") {
+                tracing::warn!(%error, "Could not send session greeting");
+            }
+            options.hints = Some(Arc::new(writer));
+            scanner
+                .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+                    reader,
+                )))
+                .env("HDV_HINTS", "1");
+            tracing::info!("Using live or cached averages when available");
+        }
+        Err(error) => tracing::warn!(%error, "No live hints, using visual scanning"),
+    }
     options.records = Some(sender);
     options.ready = Some(ready);
     let stop = Arc::new(AtomicBool::new(false));
     let mut capture = tokio::spawn(capture::run(options, Arc::clone(&stop)));
     let scan = async {
-        tokio::task::spawn_blocking(move || listening.recv())
-            .await?
-            .map_err(|_| Error::Config("Capture did not start".into()))?;
-        let status = scanner_command(output, window_id, no_top).status().await?;
+        startup::wait(listening).await?;
+        let status = scanner.status().await?;
+        if std::env::var_os("HDV_PANEL").is_some() {
+            eprintln!("@hdv draining yes");
+        }
         // Let the final response reach the capture loop before closing its channel.
         tokio::time::sleep(Duration::from_millis(500)).await;
         Ok::<_, Error>(status)

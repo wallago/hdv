@@ -1,6 +1,7 @@
 //! Main application.
 
 mod checkpoint;
+mod hints;
 
 use std::{collections::HashSet, time::Duration};
 
@@ -35,7 +36,8 @@ pub(crate) async fn run(args: &Args, config: Config) -> Result<()> {
 /// Run the scan after the selected game gains focus.
 #[allow(clippy::print_stdout)]
 async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
-    tracing::info!(?config, "Scanner timing and scrolling");
+    tracing::debug!(?config, "Scanner timing and scrolling");
+    let live = hints::Live::start();
     let game = scan::focus::wait_for_game(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,
@@ -47,7 +49,20 @@ async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
         click_index: 0,
     };
     if args.scan_items {
-        return print_visible_items(&interface).await;
+        let mut state = ScanState {
+            live,
+            ..ScanState::default()
+        };
+        let started = std::time::Instant::now();
+        let result = print_visible_items(&interface, &mut state).await;
+        state.report(true);
+        tracing::info!(
+            elapsed_s = started.elapsed().as_secs(),
+            items = state.completed,
+            charts = state.charts,
+            "Scan summary"
+        );
+        return result;
     }
     let report = scan::traversal::scan(&mut interface, args.top).await?;
 
@@ -128,7 +143,10 @@ fn page_summary(
 
 /// Visits the items in the results pane and opens their charts when available.
 #[allow(clippy::print_stdout)]
-async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()> {
+async fn print_visible_items(
+    interface: &LiveCategoryInterface<'_>,
+    state: &mut ScanState,
+) -> Result<()> {
     let args = interface.args;
     let (mut image, panel, wheel_target) = prepare_results(interface).await?;
     let unit = panel.title.bottom - panel.title.top;
@@ -138,8 +156,7 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     let mut checkpoint = checkpoint::Visits::start(&mut visited)?;
     let mut unverified = HashSet::new();
     let mut complete = false;
-    let mut chart_cache = None;
-    let mut price_row = None;
+    let panel_active = std::env::var_os("HDV_PANEL").is_some();
     let chart_output = scan::capture::output_geometry(&args.niri_tool, interface.output)
         .await
         .ok();
@@ -147,20 +164,25 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
         let page =
             scan::items::recognize(&image, region, unit, &args.ocr_tool, &args.language).await?;
         let visible_names = page_summary(&page, &visited, &unverified);
-        tracing::info!("New item page\n{visible_names}");
+        tracing::debug!("New item page\n{visible_names}");
         let first_visit = items.len();
-        for mut item in page {
+        let visible = page.len();
+        for (index, mut item) in page.into_iter().enumerate() {
             let key = item.visit_key();
             if visited.contains(&key) || unverified.contains(&key) {
                 continue;
+            }
+            if panel_active {
+                let name: String = item.name.chars().filter(|ch| !ch.is_control()).collect();
+                eprintln!("@hdv item {name}");
+                eprintln!("@hdv row {} {visible}", index + 1);
             }
             let confirmed = visit_item(
                 interface,
                 &panel,
                 &mut item,
                 image.dimensions(),
-                &mut price_row,
-                &mut chart_cache,
+                state,
                 chart_output.as_ref(),
             )
             .await?;
@@ -174,14 +196,15 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
             } else {
                 unverified.insert(key);
             }
+            state.advance(item.chart_visited, panel_active);
             items.push(item);
         }
 
         let checked_names = page_summary(&items[first_visit..], &visited, &unverified);
         if checked_names.is_empty() {
-            tracing::info!("Scrolling after a page with no new visits");
+            tracing::debug!("Scrolling after a page with no new visits");
         } else {
-            tracing::info!("Item results before scrolling\n{checked_names}");
+            tracing::debug!("Item results before scrolling\n{checked_names}");
         }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let before = scan::hdv::Screenshot::decode(&png)?;
@@ -202,6 +225,9 @@ async fn print_visible_items(interface: &LiveCategoryInterface<'_>) -> Result<()
     interface.game.check()?;
     if let Some(file) = checkpoint {
         file.finish()?;
+    }
+    if std::env::var_os("HDV_SESSION").is_some() {
+        return Ok(());
     }
     for item in items {
         let chart = if unverified.contains(&item.visit_key()) {
@@ -273,14 +299,60 @@ async fn scroll_item_results(
     Ok(image)
 }
 
+/// Visual calibration and optional sniffer feedback for a single scan.
+#[derive(Default)]
+struct ScanState {
+    /// Completed visits, including missing charts.
+    completed: usize,
+    /// Charts opened and closed successfully.
+    charts: usize,
+    /// Stable price label and chart template.
+    price_row: Option<scan::items::PriceRow>,
+    /// Last confirmed chart header.
+    chart_cache: Option<scan::items::CachedChart>,
+    /// Time-bounded session hints and measured price widths.
+    live: hints::Live,
+}
+
+impl ScanState {
+    /// Update the panel after each item and keep plain logs sparse.
+    fn advance(&mut self, opened: bool, panel_active: bool) {
+        self.completed += 1;
+        self.charts += usize::from(opened);
+        if panel_active {
+            self.report(false);
+        } else if self.completed.is_multiple_of(10) {
+            tracing::info!(
+                "Scanned {} items, opened {} charts",
+                self.completed,
+                self.charts
+            );
+        }
+    }
+
+    /// Report from the outer scan scope so errors also retain the final counters.
+    fn report(&self, finished: bool) {
+        let (calls, ms) = scan::ocr::totals();
+        self.live.report(finished);
+        if std::env::var_os("HDV_PANEL").is_some() {
+            eprintln!(
+                "@hdv scan {} items · {} charts opened",
+                self.completed, self.charts
+            );
+            eprintln!("@hdv ocr {calls} calls · {ms} ms");
+        } else if finished {
+            tracing::info!("OCR {calls} calls in {ms} ms");
+        }
+    }
+}
+
 /// Opens one item and visits its chart when available.
 async fn visit_item(
     interface: &LiveCategoryInterface<'_>,
     panel: &scan::hdv::CachedPanel,
     item: &mut scan::items::ItemRow,
     pixels: (u32, u32),
-    price_row: &mut Option<scan::items::PriceRow>,
-    chart_cache: &mut Option<scan::items::CachedChart>,
+    state: &mut ScanState,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
     let args = interface.args;
@@ -293,80 +365,138 @@ async fn visit_item(
         pixels,
     };
     let output = interface.game.clone();
-    tracing::info!("Open item: {}", item.name);
+    tracing::debug!("Open item: {}", item.name);
     let config = interface.config;
-    tokio::task::spawn_blocking(move || {
-        scan::pointer::click(&output, target, config.item_settle_ms, config.hold_ms)
+    let since = tokio::task::spawn_blocking(move || {
+        scan::pointer::timed_click(&output, target, config.item_settle_ms, config.hold_ms)
     })
     .await
     .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
+    state.live.select(since, config.refresh_ms).await;
+    state.live.trace_selection(&item.name, since);
+    let predicted = state.live.predict();
+    if let Some(point) = predicted {
+        state.live.stats.predicted += 1;
+        if open_chart(interface, panel, item, point, pixels, state, chart_output).await? {
+            return Ok(true);
+        }
+        state.live.stats.misses += 1;
+        state.live.invalidate();
+        state.price_row = None;
+        tracing::debug!(item=%item.name, ?point,"HDV chart prediction missed");
+    }
     let mut detail_seen = false;
     for attempt in 0..2 {
         if attempt == 1 {
             // The first capture can still show the previous item's shorter price.
-            *price_row = None;
+            if let Some(row) = &mut state.price_row {
+                row.retry();
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+        state.live.stats.captures += 1;
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
-        let button =
-            scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
-                .await?;
-        let scan::items::ChartButton::Confirmed(point) = button else {
-            continue;
-        };
-        detail_seen = true;
-        let Some(point) = point else {
-            continue;
-        };
-        if !scan::items::chart_stable(
+        let button = scan::items::chart_button(
             &current,
-            point,
-            &args.capture_tool,
-            interface.output,
-            chart_output,
+            panel,
+            &mut state.price_row,
+            &args.ocr_tool,
+            &args.language,
         )
-        .await?
-        {
-            tracing::debug!(item = %item.name, "Chart icon changed before click");
+        .await?;
+        tracing::debug!(item=%item.name, attempt=attempt+1, ?button, "HDV chart visual check");
+        if !matches!(button, scan::items::ChartButton::Unconfirmed) {
+            detail_seen = true;
+        }
+        let point = match button {
+            scan::items::ChartButton::Anchored(None) => return Ok(true),
+            scan::items::ChartButton::Anchored(Some(point))
+            | scan::items::ChartButton::Confirmed(Some(point)) => point,
+            scan::items::ChartButton::Unconfirmed | scan::items::ChartButton::Confirmed(None) => {
+                continue;
+            }
+        };
+        let widths = state
+            .price_row
+            .as_ref()
+            .and_then(|row| row.text_widths(&current, panel));
+        if attempt == 0 && !state.live.agrees(widths) {
+            tracing::debug!(?widths, "HDV chart price width mismatch, retrying");
             continue;
         }
-        item.chart_button = Some(point);
-        if visit_item_chart(
+        if open_chart(
             interface,
             panel,
+            item,
             point,
             current.dimensions(),
-            chart_cache,
+            state,
             chart_output,
         )
         .await?
         {
-            item.chart_visited = true;
+            if let Some(previous) = predicted {
+                let (dx, dy) = correction(previous, point);
+                tracing::debug!(item=%item.name, predicted=?previous, recovered=?point, dx, dy, "HDV chart recovered");
+            }
+            state.live.learn(point, widths);
             return Ok(true);
         }
-        *price_row = None;
         if attempt == 0 {
-            tracing::info!(item = %item.name, "Chart did not open. Rechecking the price row with OCR");
+            tracing::debug!(item = %item.name, "Chart did not open. Rechecking the price row with OCR");
         }
     }
     tracing::warn!(item = %item.name, "Chart unavailable after fresh OCR. Continuing scan");
     Ok(detail_seen)
 }
 
-/// Visits one chart and confirms HDV is visible again before the next item.
+/// Signed change from the prediction to the successful visual click.
+fn correction(predicted: (u32, u32), recovered: (u32, u32)) -> (i64, i64) {
+    (
+        i64::from(recovered.0) - i64::from(predicted.0),
+        i64::from(recovered.1) - i64::from(predicted.1),
+    )
+}
+
+/// A history response can shorten the wait but the chart must still be visible.
+async fn open_chart(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+    item: &mut scan::items::ItemRow,
+    point: (u32, u32),
+    pixels: (u32, u32),
+    state: &mut ScanState,
+    chart_output: Option<&scan::capture::OutputInfo>,
+) -> Result<bool> {
+    let since = click_chart_target(interface, point, pixels).await?;
+    tracing::debug!(item=%item.name, ?point, ?pixels, predicted=state.live.predict().is_some(),
+        response_to_press_ms=?state.live.response_age(since),
+        xwayland_verified=interface.game.x_display.is_some(), "HDV chart press");
+    item.chart_button = Some(point);
+    let history_matched = state.live.history(since, interface.config.refresh_ms).await;
+    item.chart_visited = visit_item_chart(
+        interface,
+        panel,
+        pixels,
+        &mut state.chart_cache,
+        chart_output,
+    )
+    .await?;
+    tracing::debug!(item=%item.name, ?point, opened=item.chart_visited,
+        history_matched, "HDV chart result");
+    Ok(item.chart_visited)
+}
+
+/// Confirm the chart opened and return to HDV before the next item.
 async fn visit_item_chart(
     interface: &LiveCategoryInterface<'_>,
     panel: &scan::hdv::CachedPanel,
-    point: (u32, u32),
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
-    click_chart_target(interface, point, pixels).await?;
-    tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
     let args = interface.args;
     let regional_close = if let Some(saved) = chart_cache.as_ref() {
         saved
@@ -442,7 +572,11 @@ async fn close_chart(
             panel.observe(&image)?;
             Ok(true)
         },
-        async || click_chart_target(interface, close_target.point, close_target.pixels).await,
+        async || {
+            click_chart_target(interface, close_target.point, close_target.pixels)
+                .await
+                .map(drop)
+        },
     )
     .await
 }
@@ -478,12 +612,12 @@ async fn click_chart_target(
     interface: &LiveCategoryInterface<'_>,
     point: (u32, u32),
     pixels: (u32, u32),
-) -> Result<()> {
+) -> Result<u128> {
     let output = interface.game.clone();
     let config = interface.config;
     let target = scan::pointer::Target { point, pixels };
     tokio::task::spawn_blocking(move || {
-        scan::pointer::click(&output, target, config.chart_settle_ms, config.hold_ms)
+        scan::pointer::timed_click(&output, target, config.chart_settle_ms, config.hold_ms)
     })
     .await
     .map_err(|error| Error::Input(format!("Wayland chart click failed: {error}")))?
@@ -652,6 +786,12 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn correction_points_from_prediction_to_successful_retry() {
+        assert_eq!(correction((450, 640), (420, 642)), (-30, 2));
+        assert_eq!(correction((455, 640), (490, 637)), (35, -3));
+    }
+
     #[tokio::test]
     async fn only_retry_a_chart_that_is_still_confirmed() {
         for (closed_after, retries, success) in
