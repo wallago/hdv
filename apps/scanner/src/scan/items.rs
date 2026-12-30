@@ -655,14 +655,22 @@ pub(crate) async fn chart_stable(
         && same_graph(image, region, &fresh, (region.left, region.top)))
 }
 
-/// Compare only the bright glyph mask, ignoring background color changes.
+/// Hover highlights can add bright pixels around the button. Require the
+/// original strokes to remain in place and reject a washed-out patch.
 fn same_graph(image: &Screenshot, region: Rect, fresh: &Screenshot, origin: (u32, u32)) -> bool {
-    (0..region.bottom - region.top).all(|dy| {
-        (0..region.right - region.left).all(|dx| {
-            chart_ink(image.pixel(region.left + dx, region.top + dy))
-                == chart_ink(fresh.pixel(origin.0 + dx, origin.1 + dy))
-        })
-    })
+    let mut ink = 0;
+    let mut retained = 0;
+    let mut added = 0;
+    for dy in 0..region.bottom - region.top {
+        for dx in 0..region.right - region.left {
+            let before = chart_ink(image.pixel(region.left + dx, region.top + dy));
+            let after = chart_ink(fresh.pixel(origin.0 + dx, origin.1 + dy));
+            ink += u32::from(before);
+            retained += u32::from(before && after);
+            added += u32::from(!before && after);
+        }
+    }
+    ink > 0 && retained * 10 >= ink * 9 && added <= ink * 2
 }
 
 /// Title pixels and close position from a confirmed market chart.
@@ -1031,12 +1039,39 @@ mod tests {
             right: 153,
             bottom: 33,
         };
-        for (graphs, stable) in [(vec![140], true), (vec![142], false), (vec![], false)] {
+        for (graphs, stable) in [
+            (vec![140], true),
+            (vec![142], false),
+            (vec![166], false),
+            (vec![120], false),
+            (vec![], false),
+        ] {
             let frame = price_line(&graphs, true, true);
             let patch = Screenshot::fixture(25, 25, |x, y| frame.pixel(x + 128, y + 8));
             assert_eq!(same_graph(&image, region, &patch, (0, 0)), stable);
             assert_eq!(same_graph(&image, region, &frame, (128, 8)), stable);
         }
+    }
+
+    #[test]
+    fn hover_highlight_preserves_axes_but_a_bright_overlay_does_not() {
+        let image = price_line(&[140], true, true);
+        let region = Rect {
+            left: 128,
+            top: 8,
+            right: 153,
+            bottom: 33,
+        };
+        let hover = Screenshot::fixture(25, 25, |x, y| {
+            if x == 0 || y == 0 {
+                [195; 3]
+            } else {
+                image.pixel(128 + x, 8 + y)
+            }
+        });
+        assert!(same_graph(&image, region, &hover, (0, 0)));
+        let overlay = Screenshot::fixture(25, 25, |_, _| [240; 3]);
+        assert!(!same_graph(&image, region, &overlay, (0, 0)));
     }
 
     #[test]
