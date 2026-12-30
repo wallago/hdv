@@ -50,11 +50,6 @@ pub(crate) fn scroll(game: &Game, target: Target, direction: Direction, notches:
     move_pointer(game, target, Action::Scroll(steps))
 }
 
-/// Rest the pointer on a target without clicking or scrolling.
-pub(crate) fn park(game: &Game, target: Target) -> Result<()> {
-    move_pointer(game, target, Action::Move)
-}
-
 /// Action to send through the pointer that moved to the target.
 #[derive(Clone, Copy)]
 enum Action {

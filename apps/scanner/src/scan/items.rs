@@ -269,12 +269,20 @@ pub(crate) async fn recognize(
     Ok(items)
 }
 
-/// Finds full-height card bands by sampling their background between text columns.
-pub(crate) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
+/// Columns checked on each line of pixels to find the cards.
+const CARD_PROBES: u32 = 24;
+
+/// Finds full-height card bands by their background colour. Text can cover many
+/// columns of a line, so a quarter of them is enough: between cards, none match.
+pub(super) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
     let width = region.right - region.left;
-    let probes = [4, 5, 6].map(|column| region.left + column * width / 10);
+    // From 10% to 90% of the width, which leaves the scrollbar out.
+    let probes: [u32; CARD_PROBES as usize] = std::array::from_fn(|index| {
+        let index = u32::try_from(index).unwrap_or_default();
+        region.left + width / 10 + width * 4 / 5 * index / (CARD_PROBES - 1)
+    });
     let is_card = |y| {
-        probes
+        let matching = probes
             .iter()
             .filter(|&&x| {
                 let [red, green, blue] = image.pixel(x, y);
@@ -284,8 +292,8 @@ pub(crate) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> 
                     && red.min(blue).saturating_sub(green) >= 5;
                 cool || warm
             })
-            .count()
-            >= 2
+            .count();
+        matching * 4 >= probes.len()
     };
 
     let mut rows = Vec::new();
@@ -308,48 +316,8 @@ pub(crate) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> 
     heights.sort_unstable();
     if let Some(&height) = heights.get(heights.len() / 2) {
         rows.retain(|row| (row.bottom - row.top).abs_diff(height) <= (height / 10).max(2));
-        fill_missing_rows(&mut rows, region, height, is_card);
     }
     rows
-}
-
-/// Adds the cards whose long name crosses the probe columns. Their band is cut
-/// by the letters, so it is too short to be found directly. Cards are evenly
-/// spaced, which tells where to look for them.
-fn fill_missing_rows(
-    rows: &mut Vec<Rect>,
-    region: Rect,
-    height: u32,
-    is_card: impl Fn(u32) -> bool,
-) {
-    let Some(pitch) = rows
-        .windows(2)
-        .map(|pair| pair[1].top - pair[0].top)
-        .min()
-        .filter(|&pitch| pitch < 2 * height)
-    else {
-        return;
-    };
-    // Between the letters, most of the band still has the card's background.
-    let card_at = |top: u32| {
-        let bottom = top + height;
-        let covered = (top..bottom).filter(|&y| is_card(y)).count();
-        (covered * 2 > height as usize).then_some(Rect {
-            top,
-            bottom,
-            ..region
-        })
-    };
-    let mut found = Vec::new();
-    for pair in rows.windows(2) {
-        let distance = pair[1].top - pair[0].top;
-        let steps = (distance + pitch / 2) / pitch;
-        found.extend((1..steps).filter_map(|step| card_at(pair[0].top + distance * step / steps)));
-    }
-    // Cards past the first and last ones are left alone: the pane cuts them, so
-    // their name would be misread. The next page shows them whole.
-    rows.extend(found);
-    rows.sort_unstable_by_key(|row| row.top);
 }
 
 /// Limits OCR to the shared name and category column between the icon and level.
@@ -1306,32 +1274,45 @@ mod tests {
         Ok(())
     }
 
+    /// Sizes and colours measured on a 1080p game screen, where the middle line
+    /// of a card holds both the name and the level.
     #[test]
-    fn a_long_name_does_not_hide_its_card() {
-        let region = Rect {
-            left: 0,
-            top: 0,
-            right: 200,
-            bottom: 260,
-        };
-        let (image, cards) = list("ABCDE", 6);
-        assert_eq!(card_rows(&image, region, 14), cards);
-        for long in 1..4 {
-            // Letters over the probe columns on two lines of one card.
-            let card = cards[long];
-            let covered = Screenshot::fixture(200, 260, |x, y| {
-                let line = [card.top + 6..card.top + 13, card.top + 20..card.top + 27];
-                if x < 110 && line.iter().any(|line| line.contains(&y)) {
-                    [235; 3]
-                } else {
-                    image.pixel(x, y)
+    fn text_on_one_line_does_not_split_its_card() {
+        let (width, height) = (533, 657);
+        for (left, right) in [(0, width), (0, width - 13), (8, width), (15, width - 5)] {
+            let region = Rect {
+                left,
+                top: 0,
+                right,
+                bottom: height,
+            };
+            let cards: Vec<_> = (0..8)
+                .map(|index| Rect {
+                    top: 50 + index * 151 / 2,
+                    bottom: 50 + index * 151 / 2 + 70,
+                    ..region
+                })
+                .collect();
+            let image = Screenshot::fixture(width, height, |x, y| {
+                let card = cards
+                    .iter()
+                    .find(|card| (card.top..card.bottom).contains(&y));
+                match card {
+                    Some(card) if (22..510).contains(&x) => match (x, y - card.top) {
+                        // Name lines, then the level centred beside the second.
+                        (79..243, 8..22 | 28..42) | (300..328, 29..41) => [235; 3],
+                        (79..110, 51..63) => [160, 155, 160],
+                        (453..495, 29..41) => [255; 3],
+                        _ => [74, 64, 74],
+                    },
+                    _ => [42, 38, 36],
                 }
             });
-            assert_eq!(card_rows(&covered, region, 14), cards);
+            assert_eq!(card_rows(&image, region, 17), cards, "{left}..{right}");
+            // A page starting inside the first card must leave it out.
+            let cut = Rect { top: 60, ..region };
+            assert_eq!(card_rows(&image, cut, 17), cards[1..]);
         }
-        // The pane cuts the first card, which must not be guessed back.
-        let cut = Rect { top: 9, ..region };
-        assert_eq!(card_rows(&image, cut, 14), cards[1..]);
     }
 
     #[test]

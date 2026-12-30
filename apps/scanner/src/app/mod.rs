@@ -198,11 +198,11 @@ async fn print_visible_items(
         panel.observe(&before)?;
         let (next, moved) =
             advance_item_results(interface, &panel, &wheel_target, &before, false).await?;
+        image = next;
         if !moved {
             complete = true;
             break;
         }
-        image = uncover_results(interface, &panel, next, &mut state.journal).await?;
     }
     if !complete {
         return Err(Error::Input(
@@ -254,52 +254,6 @@ async fn advance_item_results(
         }
     }
     unreachable!("the second scroll attempt always returns")
-}
-
-/// Captures again when a page shows far fewer rows than the fullest one, as if
-/// something covered the list. The first try tells a passing change from one
-/// caused by the pointer, which the second try moves off the list.
-async fn uncover_results(
-    interface: &LiveCategoryInterface<'_>,
-    panel: &scan::hdv::CachedPanel,
-    mut image: scan::hdv::Screenshot,
-    journal: &mut Journal,
-) -> Result<scan::hdv::Screenshot> {
-    let unit = panel.title.bottom - panel.title.top;
-    let count = |image: &_| scan::items::card_rows(image, panel.results, unit).len();
-    let mut found = count(&image);
-    for parked in [false, true] {
-        if !journal.looks_covered(found) {
-            break;
-        }
-        if parked {
-            let output = interface.game.clone();
-            let title = panel.title;
-            let target = scan::pointer::Target {
-                point: (
-                    u32::midpoint(title.left, title.right),
-                    u32::midpoint(title.top, title.bottom),
-                ),
-                pixels: image.dimensions(),
-            };
-            tokio::task::spawn_blocking(move || scan::pointer::park(&output, target))
-                .await
-                .map_err(|error| Error::Input(format!("Pointer move failed: {error}")))??;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let png =
-            scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
-        let next = scan::hdv::Screenshot::decode(&png)?;
-        panel.observe(&next)?;
-        let now = count(&next);
-        journal.recaptured(found, now, parked, &png);
-        // Keep the fuller capture.
-        if now >= found {
-            image = next;
-            found = now;
-        }
-    }
-    Ok(image)
 }
 
 /// Scrolls over the results and validates the fresh capture.

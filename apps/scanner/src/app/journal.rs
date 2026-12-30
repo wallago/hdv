@@ -42,8 +42,6 @@ pub(super) struct Journal {
     file: Option<fs::File>,
     /// Result pages read.
     pages: usize,
-    /// Rows on the fullest page.
-    most: usize,
     /// Rows found on all pages, including repeats.
     rows: usize,
     /// Rows left alone because their item was already handled.
@@ -78,8 +76,6 @@ impl Journal {
     fn create(path: &Path) -> io::Result<fs::File> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
-            // A capture from an older scan would be mistaken for this one's.
-            let _ = fs::remove_file(parent.join("last-covered.png"));
         }
         fs::File::create(path)
     }
@@ -99,7 +95,6 @@ impl Journal {
     pub(super) fn page(&mut self, rows: usize, overlaps: bool) {
         self.pages += 1;
         self.rows += rows;
-        self.most = self.most.max(rows);
         let gap = if overlaps {
             ""
         } else {
@@ -107,32 +102,6 @@ impl Journal {
             " · NO ROW IN COMMON WITH THE PAGE BEFORE, some may be missed"
         };
         self.line(&format!("page {} · {rows} rows{gap}", self.pages));
-    }
-
-    /// Whether a page has too few rows to be a normal one. Depending on where
-    /// the scroll stops, full pages differ by one row.
-    pub(super) const fn looks_covered(&self, rows: usize) -> bool {
-        rows + 1 < self.most
-    }
-
-    /// Record a second look at a page with too few rows. The capture is kept
-    /// while the rows are still missing, to see what hides them.
-    pub(super) fn recaptured(&mut self, before: usize, after: usize, parked: bool, png: &[u8]) {
-        let how = if parked {
-            "with the pointer off the list"
-        } else {
-            "after a short wait"
-        };
-        self.line(&format!(
-            "too few rows ({before}), captured again {how}: {after} rows"
-        ));
-        if self.file.is_some()
-            && self.looks_covered(after)
-            && let Some(dir) = dirs::data_dir()
-            && let Err(error) = fs::write(dir.join("hdv/scans/last-covered.png"), png)
-        {
-            tracing::warn!(%error, "Could not save the covered page");
-        }
     }
 
     /// Whether this item was handled. Two items can be read under one name, so
@@ -211,18 +180,6 @@ mod tests {
             Reading::Ocr,
             Ink::new(&vec![pattern.to_vec(); 20]),
         )
-    }
-
-    #[test]
-    fn only_a_page_missing_several_rows_looks_covered() {
-        let mut journal = Journal::default();
-        assert!(!journal.looks_covered(1));
-        journal.page(8, true);
-        assert!(!journal.looks_covered(7));
-        assert!(journal.looks_covered(6));
-        // Later, shorter pages do not lower the reference.
-        journal.page(1, false);
-        assert!(journal.looks_covered(1));
     }
 
     #[test]
