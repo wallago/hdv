@@ -320,34 +320,21 @@ async fn visit_item(
             detail_seen = true;
         }
         let point = match button {
-            scan::items::ChartButton::Unconfirmed => continue,
             scan::items::ChartButton::Anchored(None) => return Ok(true),
-            scan::items::ChartButton::Anchored(Some(point)) => point,
-            scan::items::ChartButton::Confirmed(candidate) => {
-                let Some(point) = candidate else {
-                    continue;
-                };
-                if !scan::items::chart_stable(
-                    &current,
-                    point,
-                    &args.capture_tool,
-                    interface.output,
-                    chart_output,
-                )
-                .await?
-                {
-                    tracing::debug!(item = %item.name, "Chart icon changed before click");
-                    continue;
-                }
-                point
+            scan::items::ChartButton::Anchored(Some(point))
+            | scan::items::ChartButton::Confirmed(Some(point)) => point,
+            scan::items::ChartButton::Unconfirmed | scan::items::ChartButton::Confirmed(None) => {
+                continue;
             }
         };
-        tracing::debug!(item = %item.name, ?point, "Clicking chart");
+        if !press_visible_chart(interface, &current, point, chart_output).await? {
+            tracing::debug!(item = %item.name, ?point, "Chart moved during hover, cancelled click");
+            continue;
+        }
         item.chart_button = Some(point);
         if visit_item_chart(
             interface,
             panel,
-            point,
             current.dimensions(),
             chart_cache,
             chart_output,
@@ -365,16 +352,55 @@ async fn visit_item(
     Ok(detail_seen)
 }
 
-/// Visits one chart and confirms HDV is visible again before the next item.
+/// Check the graph after moving onto it. Overlap the capture with the second
+/// half of the existing settle time and never press a stale target.
+async fn press_visible_chart(
+    interface: &LiveCategoryInterface<'_>,
+    image: &scan::hdv::Screenshot,
+    point: (u32, u32),
+    chart_output: Option<&scan::capture::OutputInfo>,
+) -> Result<bool> {
+    let game = interface.game.clone();
+    let target = scan::pointer::Target {
+        point,
+        pixels: image.dimensions(),
+    };
+    tokio::task::spawn_blocking(move || scan::pointer::position(&game, target))
+        .await
+        .map_err(|error| Error::Input(format!("Chart pointer movement failed: {error}")))??;
+
+    let settle = Duration::from_millis(interface.config.chart_settle_ms);
+    let deadline = tokio::time::Instant::now() + settle;
+    tokio::time::sleep(settle / 2).await;
+    if !scan::items::chart_stable(
+        image,
+        point,
+        &interface.args.capture_tool,
+        interface.output,
+        chart_output,
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    tokio::time::sleep_until(deadline).await;
+    let game = interface.game.clone();
+    let hold = interface.config.hold_ms;
+    tracing::debug!(?point, "Clicking chart after hover check");
+    tokio::task::spawn_blocking(move || scan::pointer::press(&game, target, hold))
+        .await
+        .map_err(|error| Error::Input(format!("Chart press failed: {error}")))??;
+    Ok(true)
+}
+
+/// Confirm the chart opened and return to HDV before the next item.
 async fn visit_item_chart(
     interface: &LiveCategoryInterface<'_>,
     panel: &scan::hdv::CachedPanel,
-    point: (u32, u32),
     pixels: (u32, u32),
     chart_cache: &mut Option<scan::items::CachedChart>,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
-    click_chart_target(interface, point, pixels).await?;
     tokio::time::sleep(Duration::from_millis(interface.config.refresh_ms)).await;
     let args = interface.args;
     let regional_close = if let Some(saved) = chart_cache.as_ref() {
