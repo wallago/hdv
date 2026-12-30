@@ -2,11 +2,17 @@
 
 use std::{
     process::Stdio,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+};
 
 use crate::{
     prelude::*,
@@ -26,53 +32,119 @@ pub(crate) fn totals() -> (u64, u64) {
     )
 }
 
-/// Runs Tesseract in TSV mode on encoded image bytes.
-pub(crate) async fn recognize(program: &str, language: &str, image: &[u8]) -> Result<OcrResult> {
-    recognize_with_layout(program, language, image, "6").await
+/// Tesseract's page segmentation mode for a uniform block of text.
+const BLOCK: &str = "6";
+/// Tesseract's page segmentation mode for a single line of text.
+const LINE: &str = "7";
+
+/// Tesseract with one process started ahead of time.
+///
+/// Loading the language data takes longer than reading an HDV page. Tesseract
+/// loads it before it reads stdin, so a waiting process can start on the image
+/// at once. Each process reads one image, then the next one is started.
+#[derive(Debug)]
+pub(crate) struct Engine {
+    /// Tesseract executable.
+    program: String,
+    /// Language model(s), such as fra or fra+eng.
+    language: String,
+    /// Process waiting for a block of text. Killed when the engine is dropped.
+    spare: Mutex<Option<Child>>,
 }
 
-/// Reads a tightly cropped line of text.
-pub(crate) async fn recognize_line(
-    program: &str,
-    language: &str,
-    image: &[u8],
-) -> Result<OcrResult> {
-    recognize_with_layout(program, language, image, "7").await
+impl Engine {
+    /// Prepares an engine without starting a process.
+    pub(crate) fn new(program: &str, language: &str) -> Self {
+        Self {
+            program: program.to_string(),
+            language: language.to_string(),
+            spare: Mutex::new(None),
+        }
+    }
+
+    /// Starts the next process early. A failure is left for the next read to report.
+    pub(crate) fn warm(&self) {
+        let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.is_none() {
+            *spare = self
+                .spawn(BLOCK)
+                .inspect_err(|error| tracing::debug!(%error, "Could not start Tesseract early"))
+                .ok();
+        }
+    }
+
+    /// Reads a block of text from encoded image bytes.
+    pub(crate) async fn recognize(&self, image: &[u8]) -> Result<OcrResult> {
+        let start = Instant::now();
+        let spare = self
+            .spare
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let result = match spare {
+            Some(child) => match self.read(child, image).await {
+                // The waiting process may have died since it was started.
+                Err(error) => {
+                    tracing::debug!(%error, "Waiting Tesseract failed, starting another");
+                    self.read(self.spawn(BLOCK)?, image).await
+                }
+                result => result,
+            },
+            None => self.read(self.spawn(BLOCK)?, image).await,
+        };
+        record(start);
+        self.warm();
+        result
+    }
+
+    /// Reads a tightly cropped line of text.
+    pub(crate) async fn recognize_line(&self, image: &[u8]) -> Result<OcrResult> {
+        let start = Instant::now();
+        let result = self.read(self.spawn(LINE)?, image).await;
+        record(start);
+        result
+    }
+
+    /// Starts Tesseract with TSV output. `--oem 1` leaves out the legacy engine,
+    /// which is slow to load and does not improve HDV text.
+    fn spawn(&self, psm: &str) -> Result<Child> {
+        Ok(Command::new(&self.program)
+            .args(["stdin", "stdout", "--oem", "1", "--psm", psm])
+            .args(["-l", &self.language, "tsv"])
+            // One thread is as fast on an HDV page and leaves the game its cores.
+            .env("OMP_THREAD_LIMIT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?)
+    }
+
+    /// Sends the image to a process and parses its answer.
+    async fn read(&self, mut child: Child, image: &[u8]) -> Result<OcrResult> {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| Error::Ocr("could not open Tesseract stdin".to_string()))?;
+        let write_image = async move { stdin.write_all(image).await };
+        let (written, output) = tokio::join!(write_image, child.wait_with_output());
+        let result = parse_output(&self.program, &output?)?;
+        // A program may exit without reading the whole image; its status, checked
+        // above, says whether that was a failure.
+        match written {
+            Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
+            _ => Ok(result),
+        }
+    }
 }
 
-/// Runs the TSV recognizer with the selected page segmentation mode.
-async fn recognize_with_layout(
-    program: &str,
-    language: &str,
-    image: &[u8],
-    psm: &str,
-) -> Result<OcrResult> {
-    let start = Instant::now();
-    let mut child = Command::new(program)
-        .args(["stdin", "stdout", "--psm", psm, "-l", language, "tsv"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| Error::Ocr("could not open Tesseract stdin".to_string()))?;
-    let write_image = async move { stdin.write_all(image).await };
-    let (written, output) = tokio::join!(write_image, child.wait_with_output());
+/// Adds one finished read to the totals.
+fn record(start: Instant) {
     CALLS.fetch_add(1, Ordering::Relaxed);
     MILLIS.fetch_add(
         u64::try_from(start.elapsed().as_millis()).unwrap_or_default(),
         Ordering::Relaxed,
     );
-    let result = parse_output(program, &output?)?;
-    // A program may exit without reading the whole image; its status, checked
-    // above, says whether that was a failure.
-    match written {
-        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
-        _ => Ok(result),
-    }
 }
 
 /// Checks Tesseract's exit status and parses its TSV response.
@@ -188,12 +260,22 @@ mod tests {
         // Larger than a pipe's buffer, so the write always outlives the reader.
         let image = vec![0; 1 << 20];
         assert!(matches!(
-            recognize("true", "fra", &image).await,
+            Engine::new("true", "fra").recognize(&image).await,
             Ok(result) if result.lines.is_empty()
         ));
         assert!(matches!(
-            recognize("false", "fra", &image).await,
+            Engine::new("false", "fra").recognize(&image).await,
             Err(Error::Command { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_dead_waiting_process_is_replaced() -> Result<()> {
+        let engine = Engine::new("true", "fra");
+        let mut dead = Engine::new("false", "fra").spawn(BLOCK)?;
+        dead.wait().await?;
+        *engine.spare.lock().unwrap_or_else(PoisonError::into_inner) = Some(dead);
+        assert_eq!(engine.recognize(b"").await?.lines.len(), 0);
+        Ok(())
     }
 }

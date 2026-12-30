@@ -9,7 +9,8 @@ inside the sidebar.
 - Niri with the Wayland virtual pointer protocol enabled.
 - `grim` for output capture.
 - `wlrctl` for native Wayland windows or `xdotool` for fullscreen rootful Xwayland.
-- Tesseract with French and English language data (`fra` and `eng`).
+- Tesseract with French language data (`fra`). Pass `--language` for another
+  game language.
 
 ## Usage
 
@@ -114,12 +115,32 @@ back to price OCR. The chart header and close control still receive visual
 checks, even when a matching history response arrives. Page OCR preserves
 item names and resume keys.
 
+### Row log
+
+Each scan writes `$XDG_DATA_HOME/hdv/scans/last-scan.log` (normally under
+`~/.local/share`), replacing the previous one. It lists every row of every
+page with what happened to it: `opened`, `no chart`, `not confirmed` or
+`already seen`. It also tells whether the name was read, reused from the page
+before, or unreadable. Unreadable rows are still clicked. **Rows** in the panel
+shows the totals. A page gap means that two pages had no row in common, so
+rows between them may be missing. Lower `scroll_steps` if that happens.
+
+The scan ends when two scrolls in a row change nothing. If the scrollbar shows
+that items remain below, the scanner tries twice more, then stops with an error
+so that the scan is marked as partial and can be resumed.
+
 ### Session display
 
 `hdv-session` redraws a fixed panel four times per second in an interactive
 terminal. The page bar shows the current row on the visible page. The
 Supabase bar shows accepted waves out of the waves saved so far. Neither
 bar estimates the total number of items on the market.
+
+The indented times under the total show where it went. **Before**, **Scan** and
+**After** add up to the total. **After** is the wait for Supabase and Astrub to
+catch up once the scan is over. **Supabase**, **Diff** (reading Astrub prices to
+compare them) and **Update** (publishing the differences and reading them back)
+count the work of each task. They start during the scan, so they overlap it.
 
 The scanner displays **Connected** only after receiving the socket greeting
 or a matching response. Matched item and history counts show actual replies

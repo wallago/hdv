@@ -54,8 +54,7 @@ pub(crate) async fn recognize(
     region: Rect,
     title_height: u32,
     scrollbar: Option<Scrollbar>,
-    program: &str,
-    language: &str,
+    engine: &ocr::Engine,
 ) -> Result<CategoryPage> {
     let checkboxes = find_checkboxes(image, region, title_height);
     if checkboxes.is_empty() {
@@ -65,7 +64,7 @@ pub(crate) async fn recognize(
     }
 
     let pgm = image.grayscale_crop(region)?;
-    let result = ocr::recognize(program, language, &pgm).await?;
+    let result = engine.recognize(&pgm).await?;
     let categories = checkboxes
         .into_iter()
         .filter_map(|checkbox| {

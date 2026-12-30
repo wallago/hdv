@@ -34,6 +34,8 @@ struct Database {
     accepted: usize,
     /// Waves that could not be uploaded.
     failed: usize,
+    /// Time spent uploading.
+    spent: Duration,
 }
 
 /// Cumulative Astrub submission and read-back counters.
@@ -58,6 +60,10 @@ struct Astrub {
     failed: usize,
     /// Items not checked after repeated failures.
     skipped: usize,
+    /// Time spent reading Astrub prices to find the differences.
+    compare: Duration,
+    /// Time spent publishing differences and reading them back.
+    update: Duration,
     /// Consecutive failures; stop remote work after three to avoid hammering an outage.
     consecutive: usize,
 }
@@ -131,6 +137,14 @@ pub(super) async fn run(
         astrub.failed,
         astrub.skipped
     );
+    if std::env::var_os("HDV_PANEL").is_none() {
+        eprintln!(
+            "Time: Supabase {} s, Astrub comparison {} s, Astrub updates {} s",
+            database.spent.as_secs(),
+            astrub.compare.as_secs(),
+            astrub.update.as_secs()
+        );
+    }
     tracing::debug!(path = %journal_path.display(), "Wave journal");
     let status = outcome?;
     if !status.success() {
@@ -197,6 +211,13 @@ fn journal_waves(
     })
 }
 
+/// Send the time spent on one task to the panel.
+fn report_time(task: &str, spent: Duration) {
+    if std::env::var_os("HDV_PANEL").is_some() {
+        eprintln!("@hdv {task}_ms {}", spent.as_millis());
+    }
+}
+
 /// Upload each wave in capture order. Failures stay in the local journal.
 fn database_waves(
     client: &impl Sink,
@@ -205,7 +226,11 @@ fn database_waves(
 ) -> Database {
     let mut result = Database::default();
     for wave in incoming {
-        match client.send(&wave) {
+        let started = Instant::now();
+        let sent = client.send(&wave);
+        result.spent += started.elapsed();
+        report_time("database", result.spent);
+        match sent {
             Ok(()) => {
                 result.accepted += 1;
                 if std::env::var_os("HDV_PANEL").is_some() {
@@ -274,8 +299,11 @@ fn compare_item(
     report: &mut Astrub,
 ) -> Result<()> {
     let item = lot.item;
+    let started = Instant::now();
     let rows = check(client, item);
     client.pause();
+    report.compare += started.elapsed();
+    report_time("compare", report.compare);
     let rows = rows?;
     report.checked.insert(item);
     let batch = Batch {
@@ -286,7 +314,11 @@ fn compare_item(
     let changes = differences(&batch, &remote);
     report.changes.extend(changes.iter().cloned());
     if let Some(device) = device {
-        publish(client, &changes, device.trim(), &mut report.totals)?;
+        let started = Instant::now();
+        let published = publish(client, &changes, device.trim(), &mut report.totals);
+        report.update += started.elapsed();
+        report_time("update", report.update);
+        published?;
     }
     Ok(())
 }
@@ -323,8 +355,11 @@ fn verify_queue(client: &Client, report: &mut Astrub) {
             report.skipped += 1;
             continue;
         }
+        let started = Instant::now();
         let result = check(client, item);
         client.pause();
+        report.compare += started.elapsed();
+        report_time("compare", report.compare);
         match result {
             Ok(_) => report.consecutive = 0,
             Err(error) => {

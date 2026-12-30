@@ -2,9 +2,11 @@
 
 mod checkpoint;
 mod hints;
+mod journal;
 
 use std::{collections::HashSet, time::Duration};
 
+use self::journal::{Journal, Outcome};
 use crate::{args::Args, config::Config, prelude::*, scan};
 
 /// Runs Niri discovery or scans the live HDV categories on a named output.
@@ -38,9 +40,12 @@ pub(crate) async fn run(args: &Args, config: Config) -> Result<()> {
 async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
     tracing::debug!(?config, "Scanner timing and scrolling");
     let live = hints::Live::start();
+    let engine = scan::ocr::Engine::new(&args.ocr_tool, &args.language);
+    engine.warm();
     let game = scan::focus::wait_for_game(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,
+        engine: &engine,
         config,
         output: &game.output,
         game: &game,
@@ -51,11 +56,14 @@ async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
     if args.scan_items {
         let mut state = ScanState {
             live,
+            journal: Journal::start(),
             ..ScanState::default()
         };
         let started = std::time::Instant::now();
         let result = print_visible_items(&interface, &mut state).await;
         state.report(true);
+        let totals = format!("{} items · {} charts opened", state.completed, state.charts);
+        state.journal.finish(&totals);
         tracing::info!(
             elapsed_s = started.elapsed().as_secs(),
             items = state.completed,
@@ -119,28 +127,6 @@ async fn prepare_results(
     Ok((image, panel, wheel_target))
 }
 
-/// Show which results have already been visited or need confirmation.
-fn page_summary(
-    page: &[scan::items::ItemRow],
-    visited: &HashSet<(String, String)>,
-    unverified: &HashSet<(String, String)>,
-) -> String {
-    page.iter()
-        .map(|item| {
-            let key = item.visit_key();
-            let mark = if visited.contains(&key) {
-                'x'
-            } else if unverified.contains(&key) {
-                '?'
-            } else {
-                ' '
-            };
-            format!("[{mark}] {}", item.name)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Visits the items in the results pane and opens their charts when available.
 #[allow(clippy::print_stdout)]
 async fn print_visible_items(
@@ -161,15 +147,15 @@ async fn print_visible_items(
         .await
         .ok();
     for _ in 0..10_000 {
-        let page =
-            scan::items::recognize(&image, region, unit, &args.ocr_tool, &args.language).await?;
-        let visible_names = page_summary(&page, &visited, &unverified);
-        tracing::debug!("New item page\n{visible_names}");
-        let first_visit = items.len();
+        let page = scan::items::recognize(&image, region, unit, interface.engine, &mut state.known)
+            .await?;
+        state.journal.page(page.len(), state.known.overlaps);
         let visible = page.len();
         for (index, mut item) in page.into_iter().enumerate() {
             let key = item.visit_key();
-            if visited.contains(&key) || unverified.contains(&key) {
+            let known_name = visited.contains(&key) || unverified.contains(&key);
+            if state.journal.handled(&item, &key, known_name) {
+                state.journal.row(&item, &key, Outcome::Seen);
                 continue;
             }
             if panel_active {
@@ -186,8 +172,15 @@ async fn print_visible_items(
                 chart_output.as_ref(),
             )
             .await?;
+            let outcome = match (confirmed, item.chart_visited) {
+                (_, true) => Outcome::Opened,
+                (true, false) => Outcome::NoChart,
+                (false, false) => Outcome::Unconfirmed,
+            };
+            state.journal.row(&item, &key, outcome);
             if confirmed {
                 if item.chart_visited
+                    && item.reading != scan::items::Reading::Unreadable
                     && let Some(file) = &mut checkpoint
                 {
                     file.record(&key)?;
@@ -200,12 +193,6 @@ async fn print_visible_items(
             items.push(item);
         }
 
-        let checked_names = page_summary(&items[first_visit..], &visited, &unverified);
-        if checked_names.is_empty() {
-            tracing::debug!("Scrolling after a page with no new visits");
-        } else {
-            tracing::debug!("Item results before scrolling\n{checked_names}");
-        }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let before = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&before)?;
@@ -244,7 +231,14 @@ async fn print_visible_items(
     Ok(())
 }
 
-/// Tries twice to move the results, comparing only the item column.
+/// Captures to compare after one scroll before deciding that nothing moved.
+const SCROLL_CHECKS: usize = 8;
+/// Fewer captures when no movement is expected: at the top or bottom.
+const EDGE_CHECKS: usize = 2;
+
+/// Moves the results, comparing only the item column. The game can take over a
+/// second to draw a scroll, so wait for it before sending another: both would
+/// apply and skip rows. The list has ended when two scrolls change nothing.
 async fn advance_item_results(
     interface: &LiveCategoryInterface<'_>,
     panel: &scan::hdv::CachedPanel,
@@ -253,20 +247,61 @@ async fn advance_item_results(
     rewind: bool,
 ) -> Result<(scan::hdv::Screenshot, bool)> {
     let saved = scan::items::page_pixels(before, panel.results)?;
-    for attempt in 1..=2 {
-        let next = scroll_item_results(interface, panel, target, rewind).await?;
-        let pixels = scan::items::page_pixels(&next, panel.results)?;
-        let changed = saved
-            .iter()
-            .zip(&pixels)
-            .filter(|&(&before, &after)| (before >= 160) != (after >= 160))
-            .count();
-        let moved = changed > (saved.len() / 500).max(1);
-        if moved || attempt == 2 {
-            return Ok((next, moved));
+    let below = |image: &_| scan::items::more_below(image, panel.results);
+    let checks = if rewind || below(before) == Some(false) {
+        EDGE_CHECKS
+    } else {
+        SCROLL_CHECKS
+    };
+    let mut attempt = 1;
+    loop {
+        let mut next = scroll_item_results(interface, panel, target, rewind).await?;
+        for check in 0..checks {
+            if check > 0 {
+                next = capture_results(interface, panel).await?;
+            }
+            if page_moved(&saved, &scan::items::page_pixels(&next, panel.results)?) {
+                if check > 0 {
+                    tracing::debug!(check, "The list moved late");
+                    // The first changed frame can still be moving.
+                    next = capture_results(interface, panel).await?;
+                }
+                return Ok((next, true));
+            }
         }
+        let unfinished = !rewind && below(&next) == Some(true);
+        if attempt >= 2 && !unfinished {
+            return Ok((next, false));
+        }
+        if attempt >= 4 {
+            return Err(Error::Input(
+                "the list stopped scrolling before its end".to_string(),
+            ));
+        }
+        attempt += 1;
     }
-    unreachable!("the second scroll attempt always returns")
+}
+
+/// Whether enough text pixels changed for the page to have scrolled.
+fn page_moved(before: &[u8], after: &[u8]) -> bool {
+    let changed = before
+        .iter()
+        .zip(after)
+        .filter(|&(&before, &after)| (before >= 160) != (after >= 160))
+        .count();
+    changed > (before.len() / 500).max(1)
+}
+
+/// Waits for the game to draw, then captures the results.
+async fn capture_results(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+) -> Result<scan::hdv::Screenshot> {
+    tokio::time::sleep(Duration::from_millis(interface.config.scroll_wait_ms)).await;
+    let png = scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
+    let image = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&image)?;
+    Ok(image)
 }
 
 /// Scrolls over the results and validates the fresh capture.
@@ -292,11 +327,7 @@ async fn scroll_item_results(
     tokio::task::spawn_blocking(move || scan::pointer::scroll(&output, target, direction, steps))
         .await
         .map_err(|error| Error::Input(format!("Wayland results scroll failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(interface.config.scroll_wait_ms)).await;
-    let png = scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
-    let image = scan::hdv::Screenshot::decode(&png)?;
-    panel.observe(&image)?;
-    Ok(image)
+    capture_results(interface, panel).await
 }
 
 /// Visual calibration and optional sniffer feedback for a single scan.
@@ -306,6 +337,10 @@ struct ScanState {
     completed: usize,
     /// Charts opened and closed successfully.
     charts: usize,
+    /// Outcome of every row, for the log and the panel.
+    journal: Journal,
+    /// Cards already read, to skip them after a scroll.
+    known: scan::items::KnownCards,
     /// Stable price label and chart template.
     price_row: Option<scan::items::PriceRow>,
     /// Last confirmed chart header.
@@ -333,15 +368,18 @@ impl ScanState {
     /// Report from the outer scan scope so errors also retain the final counters.
     fn report(&self, finished: bool) {
         let (calls, ms) = scan::ocr::totals();
+        let reused = self.known.reused;
         self.live.report(finished);
         if std::env::var_os("HDV_PANEL").is_some() {
             eprintln!(
                 "@hdv scan {} items · {} charts opened",
                 self.completed, self.charts
             );
-            eprintln!("@hdv ocr {calls} calls · {ms} ms");
+            eprintln!("@hdv rows {}", self.journal.summary());
+            eprintln!("@hdv ocr {calls} calls · {ms} ms · {reused} rows reused");
         } else if finished {
-            tracing::info!("OCR {calls} calls in {ms} ms");
+            tracing::info!("Rows: {}", self.journal.summary());
+            tracing::info!("OCR {calls} calls in {ms} ms, {reused} rows reused after scrolling");
         }
     }
 }
@@ -398,14 +436,9 @@ async fn visit_item(
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
-        let button = scan::items::chart_button(
-            &current,
-            panel,
-            &mut state.price_row,
-            &args.ocr_tool,
-            &args.language,
-        )
-        .await?;
+        let button =
+            scan::items::chart_button(&current, panel, &mut state.price_row, interface.engine)
+                .await?;
         tracing::debug!(item=%item.name, attempt=attempt+1, ?button, "HDV chart visual check");
         if !matches!(button, scan::items::ChartButton::Unconfirmed) {
             detail_seen = true;
@@ -517,8 +550,7 @@ async fn visit_item_chart(
             let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
             let chart = scan::hdv::Screenshot::decode(&png)?;
             if let Some(close) =
-                scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache)
-                    .await?
+                scan::items::chart_close(&chart, interface.engine, chart_cache).await?
             {
                 break scan::pointer::Target {
                     point: close,
@@ -629,6 +661,8 @@ struct LiveCategoryInterface<'a> {
     config: Config,
     /// Scanner commands and OCR language.
     args: &'a Args,
+    /// Tesseract, already loading when the scan starts.
+    engine: &'a scan::ocr::Engine,
     /// Niri window selected before the first capture.
     game: &'a scan::focus::Game,
     /// Wayland connector name.
@@ -659,8 +693,7 @@ impl LiveCategoryInterface<'_> {
             panel.region,
             panel.title.bottom - panel.title.top,
             scrollbar,
-            &self.args.ocr_tool,
-            &self.args.language,
+            self.engine,
         )
         .await?;
         let region = page.region;
@@ -675,23 +708,32 @@ impl LiveCategoryInterface<'_> {
         Ok(page)
     }
 
-    /// Locates the panel once, refining the first title box if needed.
+    /// Locates the panel once. Only the bright text is read first: on the whole
+    /// screenshot, the scene behind the panel can hide the title or give it a
+    /// box only a few pixels high.
     async fn locate_initial_panel(
         &self,
         image: &scan::hdv::Screenshot,
         png: &[u8],
     ) -> Result<scan::hdv::CachedPanel> {
-        let program = &self.args.ocr_tool;
-        let language = &self.args.language;
-        let result = scan::ocr::recognize(program, language, png).await?;
-        let title = if let Ok(title) = scan::hdv::find_title(&result.words, &result.lines) {
-            title
-        } else {
-            let mask = image.title_mask()?;
-            let result = scan::ocr::recognize(program, language, &mask).await?;
-            scan::hdv::find_title(&result.words, &result.lines)?
-        };
+        let mask = image.title_mask()?;
+        match self.panel_from(image, &mask).await {
+            Err(Error::Ocr(error)) => {
+                tracing::debug!(%error, "Reading the whole screenshot for the HDV title");
+                self.panel_from(image, png).await
+            }
+            result => result,
+        }
+    }
 
+    /// Finds the title in one version of the screenshot, refining its box if needed.
+    async fn panel_from(
+        &self,
+        image: &scan::hdv::Screenshot,
+        encoded: &[u8],
+    ) -> Result<scan::hdv::CachedPanel> {
+        let result = self.engine.recognize(encoded).await?;
+        let title = scan::hdv::find_title(&result.words, &result.lines)?;
         match scan::hdv::CachedPanel::new(image, title, self.args.scan_items) {
             Ok(panel) => Ok(panel),
             Err(Error::Ocr(error)) => {
@@ -699,7 +741,7 @@ impl LiveCategoryInterface<'_> {
                     return Err(Error::Ocr(error));
                 };
                 let crop = image.masked_title_crop(region)?;
-                let result = scan::ocr::recognize_line(program, language, &crop).await?;
+                let result = self.engine.recognize_line(&crop).await?;
                 let title =
                     scan::hdv::find_title(&result.words, &result.lines)?.to_screen_rect(region);
                 scan::hdv::CachedPanel::new(image, title, self.args.scan_items)
