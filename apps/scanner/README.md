@@ -22,7 +22,12 @@ cancels the wait.
 
 By default the prompt requires a live average table. If already logged in,
 `hdv-session --use-cache` also accepts a recent table at startup. Without
-one it waits for login prices. Server matching still applies to each hint.
+one it waits for login prices. The cache uses the configured world and port.
+
+To import an existing `averages-v1.json` **known to be from Draconiros**,
+run `env HDV_IMPORT_WORLD_ID=3 hdv-session --direct --use-cache` once.
+This preserves the original timestamp and file. If unsure, start before
+login to get a new table instead.
 
 The scanner reads the focused window and output, then checks focus before
 input. Optional `--window-id` and `--output` filters only restrict selection.
@@ -80,9 +85,13 @@ The text summary lists discovered categories and the stop reason. Use
 During a session the sniffer sends item and history responses through a
 private Unix socket. It prefers the live table on the same connection.
 Without one, it uses the last login table in
-`$XDG_CACHE_HOME/hdv/averages-v1.json` (normally under `~/.cache`) for
-up to 24 hours on the same server IP and port. A shared endpoint may
-serve multiple worlds. Cached values guide clicks only and are never
+`$XDG_CACHE_HOME/hdv/averages-v2-3-5555.json` (normally under `~/.cache`)
+for up to 24 hours across gateway IP changes. Files are separated by the
+sniffer's `[capture] cache_world_id` (default 3 for Draconiros) and port.
+The sniffer cannot verify the active world from packets. Capture one world
+at a time and keep the configuration consistent with the logged-in world.
+This setting only scopes chart hints. Astrub still targets Draconiros.
+Cached values guide clicks only and are never
 uploaded or exported. Offline replay leaves the cache untouched.
 The scanner ignores responses captured before the click and rejects
 conflicting item IDs. A matching response leaves up to 20 ms for rendering
@@ -112,7 +121,8 @@ The scanner displays **Connected** only after receiving the socket greeting
 or a matching response. Matched item and history counts show actual replies
 within the refresh window. A connection can work with zero average prices.
 In that case targeting stays visual. **Cache** shows the table size and age.
-**Averages** reports actual item matches. Reopening the HDV alone may
+**Lookups** counts cached, live and missing prices in the sniffer.
+**Averages** counts matches accepted by the scanner. Reopening the HDV alone may
 not resend the login table.
 
 Use `hdv-session --plain` for compact scrolling logs or `hdv-session --debug`

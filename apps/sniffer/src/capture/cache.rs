@@ -13,7 +13,10 @@ const DAY: i64 = 86_400_000;
 /// The most recent login table for this user.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Snapshot {
-    /// Match the remote endpoint across reconnects, ignoring the local port.
+    /// World assigned by the operator. Old snapshots have no assignment.
+    #[serde(default)]
+    world_id: Option<u32>,
+    /// Original endpoint for diagnostics. Only the port must remain stable.
     server: SocketAddr,
     /// Capture time, never refreshed by a read.
     at: i64,
@@ -28,9 +31,9 @@ fn report(value: &str) {
     }
 }
 
-/// Cache location for both the standalone sniffer and the session wrapper.
-fn location() -> Option<std::path::PathBuf> {
-    Some(dirs::cache_dir()?.join("hdv/averages-v1.json"))
+/// Keep independent files across world and capture port changes.
+fn location(dir: &Path, world: u32, port: u16) -> std::path::PathBuf {
+    dir.join(format!("averages-v2-{world}-{port}.json"))
 }
 
 impl Snapshot {
@@ -40,35 +43,87 @@ impl Snapshot {
     }
 
     /// Only read once at live capture startup.
-    pub(super) fn load() -> Option<Self> {
+    pub(super) fn load(world: u32, port: u16) -> Option<Self> {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .ok()?;
-        let cache =
-            location().and_then(|path| Self::read(&path, i64::try_from(now.as_millis()).ok()?));
-        if let Some(table) = &cache {
-            table.announce("loaded");
-        } else {
-            report("No recent table");
+        let dir = dirs::cache_dir()?.join("hdv");
+        let import = std::env::var("HDV_IMPORT_WORLD_ID")
+            .ok()
+            .and_then(|s| s.parse().ok());
+        match Self::restore(
+            &dir,
+            world,
+            port,
+            i64::try_from(now.as_millis()).ok()?,
+            import,
+        ) {
+            Ok(table) => {
+                table.announce("loaded");
+                Some(table)
+            }
+            Err(reason) => {
+                tracing::debug!(world, port, reason, "HDV chart cache unavailable");
+                report(&format!("World {world} · {reason}"));
+                None
+            }
         }
-        cache
     }
 
-    /// Reject truncated, stale or invalid files.
-    fn read(path: &Path, now: i64) -> Option<Self> {
-        if fs::metadata(path).ok()?.len() > 8_388_608 {
-            return None;
+    /// Only import an untagged file when the user explicitly assigns its world.
+    fn restore(
+        dir: &Path,
+        world: u32,
+        port: u16,
+        now: i64,
+        import: Option<u32>,
+    ) -> Result<Self, &'static str> {
+        let path = location(dir, world, port);
+        let legacy = dir.join("averages-v1.json");
+        let migrating = !path.try_exists().map_err(|_| "cache inaccessible")? && legacy.is_file();
+        if migrating && import != Some(world) {
+            return Err("legacy cache needs world confirmation");
         }
-        let table: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        (table.fresh(now)
-            && table.prices.len() >= MIN_AVERAGES
-            && table.prices.iter().all(|(&id, &price)| id > 0 && price > 0))
-        .then_some(table)
+        let source = if migrating { &legacy } else { &path };
+        let metadata = fs::metadata(source).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                "no cache"
+            } else {
+                "cache inaccessible"
+            }
+        })?;
+        if metadata.len() > 8_388_608 {
+            return Err("oversized cache");
+        }
+        let bytes = fs::read(source).map_err(|_| "cache read failed")?;
+        let mut table: Self = serde_json::from_slice(&bytes).map_err(|_| "invalid cache JSON")?;
+        if migrating && table.world_id.is_none() {
+            table.world_id = Some(world);
+        }
+        table.validate(world, port, now)?;
+        if table.prices.len() < MIN_AVERAGES
+            || table
+                .prices
+                .iter()
+                .any(|(&id, &price)| id == 0 || price == 0)
+        {
+            return Err("invalid price table");
+        }
+        if migrating {
+            table.write(&path).map_err(|_| "cache import failed")?;
+            tracing::info!(world, port, "Imported legacy average prices");
+        }
+        Ok(table)
     }
 
     /// Publish only substantial server tables. Keep the live map on disk errors.
-    pub(super) fn save(server: Endpoint, at: i64, items: &[(u64, u64)]) -> Option<Self> {
-        let path = location()?;
+    pub(super) fn save(
+        world: u32,
+        server: Endpoint,
+        at: i64,
+        items: &[(u64, u64)],
+    ) -> Option<Self> {
+        let path = location(&dirs::cache_dir()?.join("hdv"), world, server.port);
         let prices: HashMap<_, _> = items
             .iter()
             .copied()
@@ -78,6 +133,7 @@ impl Snapshot {
             return None;
         }
         let table = Self {
+            world_id: Some(world),
             server: SocketAddr::new(server.ip, server.port),
             at,
             prices,
@@ -110,21 +166,44 @@ impl Snapshot {
     /// Include the original capture time so the dashboard can update the age.
     fn announce(&self, source: &str) {
         let count = self.prices.len();
-        tracing::info!("Average cache {source} ({count} prices)");
-        report(&format!("{} {count} prices · {source}", self.at));
+        let world = self.world_id.unwrap_or_default();
+        tracing::info!(world, "Average cache {source} ({count} prices)");
+        report(&format!(
+            "{} {count} prices · world {world} · {source}",
+            self.at
+        ));
     }
 
-    /// Reject future timestamps as well as expired data.
-    fn fresh(&self, now: i64) -> bool {
-        (0..DAY).contains(&now.saturating_sub(self.at))
-    }
-
-    /// Never reuse a snapshot for a different server.
-    pub(super) fn lookup(&self, server: Endpoint, now: i64, id: u64) -> Option<u64> {
-        if self.server != SocketAddr::new(server.ip, server.port) || !self.fresh(now) {
-            return None;
+    /// Recheck expiry on every lookup, even during long sessions.
+    fn validate(&self, world: u32, port: u16, now: i64) -> Result<(), &'static str> {
+        if self.world_id != Some(world) {
+            return Err("world mismatch");
         }
-        self.prices.get(&id).copied()
+        if self.server.port() != port {
+            return Err("port mismatch");
+        }
+        if now < self.at {
+            return Err("future timestamp");
+        }
+        if now.saturating_sub(self.at) >= DAY {
+            return Err("expired cache");
+        }
+        Ok(())
+    }
+
+    /// Allow a new gateway for the configured world.
+    pub(super) fn lookup(
+        &self,
+        world: u32,
+        server: Endpoint,
+        now: i64,
+        id: u64,
+    ) -> Result<u64, &'static str> {
+        self.validate(world, server.port, now)?;
+        self.prices
+            .get(&id)
+            .copied()
+            .ok_or("item missing from cache")
     }
 }
 
@@ -149,7 +228,8 @@ mod tests {
         sniffer.hints = Some(std::sync::Arc::new(writer));
         sniffer.now = 250;
         sniffer.cached = Some(Snapshot {
-            server: SocketAddr::new(server.ip, server.port),
+            world_id: Some(3),
+            server: SocketAddr::from(([192, 0, 2, 1], server.port)),
             at: 100,
             prices: HashMap::from([(13713, 11)]),
         });
@@ -163,47 +243,91 @@ mod tests {
         let n = reader.recv(&mut buf)?;
         assert_eq!(&buf[..n], b"item 250 40000 13713 11\n");
         assert_eq!(sniffer.stats.averages, 0);
+        assert_eq!(sniffer.stats.cache_hits, 1);
         sniffer
             .prices_by_flow
             .insert((server, client), HashMap::from([(13713, 12)]));
         sniffer.selection(&(server, client), &[item]);
         let n = reader.recv(&mut buf)?;
         assert_eq!(&buf[..n], b"item 250 40000 13713 12\n");
+        assert_eq!(sniffer.stats.live_hits, 1);
         Ok(())
     }
 
     #[test]
+    fn separate_world_files_keep_their_own_prices() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("hdv-separate-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        for world in [3, 4] {
+            let table = Snapshot {
+                world_id: Some(world),
+                server: SocketAddr::from(([192, 0, 2, 1], 5555)),
+                at: 100,
+                prices: (1..=100).map(|id| (id, u64::from(world) * 10)).collect(),
+            };
+            table.write(&location(&dir, world, 5555))?;
+        }
+        for world in [3, 4] {
+            let restored =
+                Snapshot::restore(&dir, world, 5555, 101, None).map_err(io::Error::other)?;
+            assert_eq!(
+                restored.prices.get(&17).copied(),
+                Some(u64::from(world) * 10)
+            );
+        }
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
     fn only_recent_valid_snapshots_match_the_server() -> io::Result<()> {
-        let path = std::env::temp_dir().join(format!("hdv-{}-cache.json", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hdv-world-{}", std::process::id()));
+        fs::create_dir(&dir)?;
         let server = Endpoint {
-            ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            ip: std::net::Ipv4Addr::new(192, 0, 2, 2).into(),
             port: 5555,
         };
-        let table = Snapshot {
-            server: SocketAddr::new(server.ip, server.port),
-            at: 100,
-            prices: (1..=100).map(|id| (id, 11)).collect(),
-        };
-        table.write(&path)?;
-        let saved =
-            Snapshot::read(&path, 101).ok_or_else(|| io::Error::other("missing snapshot"))?;
-        assert_eq!(saved.lookup(server, 101, 17), Some(11));
+        let mut prices: HashMap<_, _> = (1..=100).map(|id| (id, 11)).collect();
+        prices.extend([(13528, 162), (6736, 4167), (34879, 14603)]);
+        let legacy = dir.join("averages-v1.json");
+        fs::write(
+            &legacy,
+            serde_json::to_vec(
+                &serde_json::json!({"server":"192.0.2.1:5555","at":100,"prices":prices}),
+            )?,
+        )?;
+        let restore = |now, import| Snapshot::restore(&dir, 3, 5555, now, import);
+        assert!(restore(101, None).is_err());
+        assert!(restore(101, Some(4)).is_err());
+        assert!(restore(101, Some(3)).is_ok());
+        let saved = restore(102, None).map_err(io::Error::other)?;
+        assert_eq!(saved.at, 100);
+        for (id, price) in [(13528, 162), (6736, 4167), (34879, 14603)] {
+            assert_eq!(saved.lookup(3, server, 102, id), Ok(price));
+        }
+        assert_eq!(saved.lookup(4, server, 102, 17), Err("world mismatch"));
         assert_eq!(
             saved.lookup(
+                3,
                 Endpoint {
                     port: 5556,
                     ..server
                 },
-                101,
+                102,
                 17
             ),
-            None
+            Err("port mismatch")
         );
-        assert_eq!(saved.lookup(server, DAY + 100, 17), None);
-        assert!(Snapshot::read(&path, 99).is_none());
-        assert!(Snapshot::read(&path, DAY + 100).is_none());
-        fs::write(&path, b"{")?;
-        assert!(Snapshot::read(&path, 101).is_none());
-        fs::remove_file(path)
+        assert_eq!(saved.lookup(3, server, DAY + 100, 17), Err("expired cache"));
+        assert_eq!(
+            saved.lookup(3, server, 101, 999),
+            Err("item missing from cache")
+        );
+        assert!(restore(99, None).is_err());
+        assert!(restore(DAY + 100, None).is_err());
+        assert!(Snapshot::restore(&dir, 4, 5555, 101, None).is_err());
+        fs::write(location(&dir, 3, 5555), b"{")?;
+        assert!(restore(101, None).is_err());
+        assert!(legacy.exists());
+        fs::remove_dir_all(dir)
     }
 }

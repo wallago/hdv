@@ -71,6 +71,7 @@ impl Panel {
                 "Cache     {}",
                 cache_status(value("cache"), SystemTime::now())
             ),
+            format!("Lookups   {}", value("lookups")),
             format!("Averages  {}", value("averages")),
             format!("Charts    {}", value("charts")),
             format!("OCR       {}", value("ocr")),
@@ -241,6 +242,7 @@ mod tests {
             ),
             "5000 prices · loaded · 1h 02m old"
         );
+        p.consume("@hdv lookups 3 cached · 2 live · 1 missing");
         p.consume("@hdv saved 4");
         p.consume("@hdv uploaded 2");
         p.consume("Dofus lost focus");
@@ -250,7 +252,8 @@ mod tests {
         assert!(frame.contains("████████········") && frame.contains("2/4 waves"));
         assert!(frame.contains("Dofus lost focus"));
         assert!(frame.contains("Cache     5000 prices · loaded"));
-        assert_eq!(frame.lines().count(), 12);
+        assert!(frame.contains("Lookups   3 cached · 2 live · 1 missing"));
+        assert_eq!(frame.lines().count(), 13);
         assert_eq!(bar(0, 0), "[················]");
     }
 }

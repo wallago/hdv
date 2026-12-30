@@ -54,6 +54,8 @@ const TYPE_PREFIX: &str = "type.ankama.com/";
 pub(crate) struct CaptureConfig {
     /// Network interface to listen on; `any` means all of them (Linux).
     pub(crate) interface: String,
+    /// Configured market identity for chart hints, independent of gateway IP.
+    pub(crate) cache_world_id: std::num::NonZeroU32,
     /// TCP port of the Dofus game server.
     pub(crate) port: u16,
     /// Type name of the message carrying HDV prices (it changes with game
@@ -68,6 +70,7 @@ impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
             interface: "any".to_owned(),
+            cache_world_id: std::num::NonZeroU32::new(3).unwrap_or(std::num::NonZeroU32::MIN),
             port: 5555,
             prices_message: "csrv".to_owned(),
             averages_message: "isr".to_owned(),
@@ -134,7 +137,8 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
         pump(&mut cap, &mut sniffer, stop)?;
     } else {
         sniffer.live = true;
-        sniffer.cached = cache::Snapshot::load();
+        sniffer.world = options.config.cache_world_id.get();
+        sniffer.cached = cache::Snapshot::load(sniffer.world, sniffer.server_port);
         let interface = &options.config.interface;
         tracing::info!("Listening on {interface} ({filter}); browse the HDV in game");
         let mut cap = Capture::from_device(interface.as_str())?
@@ -230,6 +234,12 @@ struct Stats {
     prices: u64,
     /// Items in the last average price table seen.
     averages: usize,
+    /// Hints resolved from a saved world table.
+    cache_hits: usize,
+    /// Hints resolved from the active connection.
+    live_hits: usize,
+    /// Individual selections without a price.
+    misses: usize,
     /// Days of item price history read.
     history: usize,
 }
@@ -266,6 +276,8 @@ struct Sniffer {
     prices_by_flow: HashMap<(Endpoint, Endpoint), HashMap<u64, u64>>,
     /// Disk writes are disabled for offline replay and unit tests.
     live: bool,
+    /// Configured market identity.
+    world: u32,
     /// Last session's prices for chart hints only.
     cached: Option<cache::Snapshot>,
     /// The last average table sent, not to send the same one twice.
@@ -289,6 +301,7 @@ impl Sniffer {
             ready: None,
             prices_by_flow: HashMap::new(),
             live: false,
+            world: CaptureConfig::default().cache_world_id.get(),
             cached: None,
             last_averages: Vec::new(),
             renames: std::collections::HashSet::new(),
@@ -495,7 +508,8 @@ impl Sniffer {
                 self.renamed(&found.name, Watched::Averages);
             }
             if self.live
-                && let Some(snapshot) = cache::Snapshot::save(key.0, self.now, &found.items)
+                && let Some(snapshot) =
+                    cache::Snapshot::save(self.world, key.0, self.now, &found.items)
             {
                 self.cached = Some(snapshot);
             }
@@ -511,21 +525,47 @@ impl Sniffer {
     }
 
     /// Associate a single-item reply with its own connection's average table.
-    fn selection(&self, key: &(Endpoint, Endpoint), items: &[hdv::ItemPrices]) {
+    fn selection(&mut self, key: &(Endpoint, Endpoint), items: &[hdv::ItemPrices]) {
         // A list is not an acknowledgement of one clicked item.
         let id = match items {
             [item] => item.item,
             _ => 0,
         };
-        let price = self
-            .prices_by_flow
-            .get(key)
-            .map_or_else(
-                || self.cached.as_ref()?.lookup(key.0, self.now, id),
-                |prices| prices.get(&id).copied(),
-            )
-            .unwrap_or(0);
+        let (price, source) = if id == 0 {
+            (0, "ambiguous selection")
+        } else if let Some(prices) = self.prices_by_flow.get(key) {
+            if let Some(&price) = prices.get(&id).filter(|&&price| price > 0) {
+                self.stats.live_hits += 1;
+                (price, "live")
+            } else {
+                self.stats.misses += 1;
+                (0, "item missing from live table")
+            }
+        } else {
+            match self
+                .cached
+                .as_ref()
+                .ok_or("no usable cache")
+                .and_then(|table| table.lookup(self.world, key.0, self.now, id))
+            {
+                Ok(price) => {
+                    self.stats.cache_hits += 1;
+                    (price, "cache")
+                }
+                Err(reason) => {
+                    self.stats.misses += 1;
+                    (0, reason)
+                }
+            }
+        };
         self.hint("item", key.1.port, id, price);
+        tracing::debug!(world = self.world, id, price, source, "HDV chart lookup");
+        if id != 0 && std::env::var_os("HDV_PANEL").is_some() {
+            eprintln!(
+                "@hdv lookups {} cached · {} live · {} missing",
+                self.stats.cache_hits, self.stats.live_hits, self.stats.misses
+            );
+        }
     }
 
     /// One short newline-terminated datagram per response, never per history day.
@@ -608,7 +648,11 @@ impl Sniffer {
             prices,
             averages,
             history,
+            cache_hits,
+            live_hits,
+            misses,
         } = self.stats;
+        tracing::debug!(cache_hits, live_hits, misses, "HDV chart lookup totals");
         tracing::debug!(
             "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
         );
