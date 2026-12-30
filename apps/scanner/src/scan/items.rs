@@ -308,8 +308,56 @@ pub(super) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> 
     heights.sort_unstable();
     if let Some(&height) = heights.get(heights.len() / 2) {
         rows.retain(|row| (row.bottom - row.top).abs_diff(height) <= (height / 10).max(2));
+        fill_missing_rows(&mut rows, region, height, is_card);
     }
     rows
+}
+
+/// Adds the cards whose long name crosses the probe columns. Their band is cut
+/// by the letters, so it is too short to be found directly. Cards are evenly
+/// spaced, which tells where to look for them.
+fn fill_missing_rows(
+    rows: &mut Vec<Rect>,
+    region: Rect,
+    height: u32,
+    is_card: impl Fn(u32) -> bool,
+) {
+    let Some(pitch) = rows
+        .windows(2)
+        .map(|pair| pair[1].top - pair[0].top)
+        .min()
+        .filter(|&pitch| pitch < 2 * height)
+    else {
+        return;
+    };
+    // Between the letters, most of the band still has the card's background.
+    let card_at = |top: u32| {
+        let bottom = top + height;
+        if top <= region.top || bottom >= region.bottom {
+            return None;
+        }
+        let covered = (top..bottom).filter(|&y| is_card(y)).count();
+        (covered * 2 > height as usize).then_some(Rect {
+            top,
+            bottom,
+            ..region
+        })
+    };
+    let mut found = Vec::new();
+    for pair in rows.windows(2) {
+        let distance = pair[1].top - pair[0].top;
+        let steps = (distance + pitch / 2) / pitch;
+        found.extend((1..steps).filter_map(|step| card_at(pair[0].top + distance * step / steps)));
+    }
+    if let Some(first) = rows.first() {
+        let above = (1..).map_while(|step| first.top.checked_sub(step * pitch));
+        found.extend(above.map_while(card_at));
+    }
+    if let Some(last) = rows.last() {
+        found.extend((1..).map_while(|step| card_at(last.top + step * pitch)));
+    }
+    rows.extend(found);
+    rows.sort_unstable_by_key(|row| row.top);
 }
 
 /// Limits OCR to the shared name and category column between the icon and level.
@@ -1264,6 +1312,34 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_long_name_does_not_hide_its_card() {
+        let region = Rect {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 260,
+        };
+        let (image, cards) = list("ABCDE", 6);
+        assert_eq!(card_rows(&image, region, 14), cards);
+        for long in 0..5 {
+            // Letters over the probe columns on two lines of one card.
+            let card = cards[long];
+            let covered = Screenshot::fixture(200, 260, |x, y| {
+                let line = [card.top + 6..card.top + 13, card.top + 20..card.top + 27];
+                if x < 110 && line.iter().any(|line| line.contains(&y)) {
+                    [235; 3]
+                } else {
+                    image.pixel(x, y)
+                }
+            });
+            assert_eq!(card_rows(&covered, region, 14), cards);
+        }
+        // The empty space after a short list is not a card.
+        let (image, cards) = list("ABC", 6);
+        assert_eq!(card_rows(&image, region, 14), cards);
     }
 
     #[test]
