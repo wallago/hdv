@@ -321,6 +321,18 @@ async fn visit_item(
         let Some(point) = point else {
             continue;
         };
+        if !scan::items::chart_stable(
+            &current,
+            point,
+            &args.capture_tool,
+            interface.output,
+            chart_output,
+        )
+        .await?
+        {
+            tracing::debug!(item = %item.name, "Chart icon changed before click");
+            continue;
+        }
         item.chart_button = Some(point);
         if visit_item_chart(
             interface,

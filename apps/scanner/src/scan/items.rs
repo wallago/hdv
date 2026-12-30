@@ -324,11 +324,9 @@ async fn find_button(
 /// Require both a white graph and the gold kama glyph immediately to its left.
 /// Scan past the variable-width digits. Multiple separated matches are unsafe.
 fn chart_icon(image: &Screenshot, detail: Rect, row: &PriceRow, unit: u32) -> Option<(u32, u32)> {
-    let bright = |x, y| {
-        let pixel @ [red, green, blue] = image.pixel(x, y);
-        luminance(pixel) >= 140 && red.max(green).max(blue) - red.min(green).min(blue) <= 45
-    };
+    let bright = |x, y| chart_ink(image.pixel(x, y));
     let mut button: Option<(u32, u32)> = None;
+    let mut best_score = 0;
     let left = row.label.right.max(detail.left);
     let right = detail.right.min(row.label.left.saturating_add(21 * unit));
     for span in ((unit * 3 / 5).clamp(7, 20)..=(unit * 9 / 10).clamp(9, 24)).rev() {
@@ -336,20 +334,22 @@ fn chart_icon(image: &Screenshot, detail: Rect, row: &PriceRow, unit: u32) -> Op
         let bottom = row.center_y.saturating_add(unit).min(detail.bottom);
         for y in top..bottom {
             for x in left..right.saturating_sub(span) {
-                if !has_chart_axes(x, y, span, bright) {
+                let Some(score) = chart_score(x, y, span, bright) else {
                     continue;
-                }
+                };
                 let point = (x + span / 2, y - span / 2);
                 if point.1.abs_diff(row.center_y) > unit / 3
                     || !kama_before_graph(point, span, |px, py| image.pixel(px, py))
                 {
                     continue;
                 }
-                if let Some((px, py)) = button {
-                    if px.abs_diff(point.0) > span || py.abs_diff(point.1) > span {
-                        return None;
-                    }
-                } else {
+                if let Some((px, py)) = button
+                    && (px.abs_diff(point.0) > span || py.abs_diff(point.1) > span)
+                {
+                    return None;
+                }
+                if score > best_score {
+                    best_score = score;
                     button = Some(point);
                 }
             }
@@ -426,12 +426,64 @@ fn price_label(lines: &[OcrLine], crop: Rect) -> Option<Rect> {
     None
 }
 
-/// Matches bright left and bottom axes with a visible mark inside the graph.
-fn has_chart_axes(x: u32, y: u32, span: u32, bright: impl Fn(u32, u32) -> bool) -> bool {
+/// Neutral bright pixels used by both detection and the pre-click check.
+fn chart_ink(pixel @ [red, green, blue]: [u8; 3]) -> bool {
+    luminance(pixel) >= 140 && red.max(green).max(blue) - red.min(green).min(blue) <= 45
+}
+
+/// Reward longer axes, subtracting one point for each missing pixel so that
+/// extending a complete glyph into empty space cannot move its center.
+fn chart_score(x: u32, y: u32, span: u32, bright: impl Fn(u32, u32) -> bool) -> Option<usize> {
     let support = (span * 3 / 4) as usize;
-    (0..span).filter(|&offset| bright(x, y - offset)).count() >= support
-        && (0..span).filter(|&offset| bright(x + offset, y)).count() >= support
-        && (3..span).any(|dx| (3..span).any(|dy| bright(x + dx, y - dy)))
+    let vertical = (0..span).filter(|&offset| bright(x, y - offset)).count();
+    if vertical < support {
+        return None;
+    }
+    let horizontal = (0..span).filter(|&offset| bright(x + offset, y)).count();
+    if horizontal < support || !(3..span).any(|dx| (3..span).any(|dy| bright(x + dx, y - dy))) {
+        return None;
+    }
+    Some(2 * (vertical + horizontal - span as usize))
+}
+
+/// Compare the graph at its original screen position, without running OCR again.
+pub(crate) async fn chart_stable(
+    image: &Screenshot,
+    (x, y): (u32, u32),
+    program: &str,
+    output_name: &str,
+    output: Option<&capture::OutputInfo>,
+) -> Result<bool> {
+    let (width, height) = image.dimensions();
+    // The largest accepted axis is 24 pixels.
+    let region = Rect {
+        left: x.saturating_sub(12),
+        top: y.saturating_sub(12),
+        right: (x + 13).min(width),
+        bottom: (y + 13).min(height),
+    };
+    if let Some(geometry) = output.and_then(|o| o.region_geometry(region, image.dimensions()))
+        && let Ok(png) = capture::capture_region(program, &geometry).await
+        && let Ok(patch) = Screenshot::decode(&png)
+        && patch.dimensions() == (region.right - region.left, region.bottom - region.top)
+    {
+        return Ok(same_graph(image, region, &patch, (0, 0)));
+    }
+    // Fractional scaling can round a logical crop outwards.
+    let png = capture::capture_output(program, output_name).await?;
+    let fresh = Screenshot::decode(&png)?;
+    Ok(fresh.dimensions() == image.dimensions()
+        && same_graph(image, region, &fresh, (region.left, region.top)))
+}
+
+/// Compare only the bright glyph mask, ignoring background color changes.
+fn same_graph(image: &Screenshot, region: Rect, fresh: &Screenshot, origin: (u32, u32)) -> bool {
+    (0..region.bottom - region.top).all(|dy| {
+        (0..region.right - region.left).all(|dx| {
+            chart_ink(image.pixel(region.left + dx, region.top + dy))
+                == chart_ink(fresh.pixel(origin.0 + dx, origin.1 + dy))
+        })
+    })
 }
 
 /// Title pixels and close position from a confirmed market chart.
@@ -711,7 +763,7 @@ mod tests {
             let result =
                 find_button(&frame, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
             assert!(
-                matches!(result, ChartButton::Confirmed(Some((x,y))) if x.abs_diff(expected)<5 && y.abs_diff(20)<5)
+                matches!(result, ChartButton::Confirmed(Some((x,y))) if x == expected && y == 20)
             );
         }
         let stale = price_line(&[125], true, true);
@@ -748,12 +800,27 @@ mod tests {
     }
 
     #[test]
+    fn chart_confirmation_rejects_small_shifts_and_disappearance() {
+        let image = price_line(&[140], true, true);
+        let region = Rect {
+            left: 128,
+            top: 8,
+            right: 153,
+            bottom: 33,
+        };
+        for (graphs, stable) in [(vec![140], true), (vec![142], false), (vec![], false)] {
+            let frame = price_line(&graphs, true, true);
+            let patch = Screenshot::fixture(25, 25, |x, y| frame.pixel(x + 128, y + 8));
+            assert_eq!(same_graph(&image, region, &patch, (0, 0)), stable);
+            assert_eq!(same_graph(&image, region, &frame, (128, 8)), stable);
+        }
+    }
+
+    #[test]
     fn distinguishes_a_chart_glyph_from_bare_axes() {
         let axes = |x: u32, y: u32| x == 10 || y == 20;
-        assert!(!has_chart_axes(10, 20, 10, axes));
-        assert!(has_chart_axes(10, 20, 10, |x, y| {
-            axes(x, y) || (x == 16 && y == 14)
-        }));
+        assert_eq!(chart_score(10, 20, 10, axes), None);
+        assert!(chart_score(10, 20, 10, |x, y| { axes(x, y) || (x == 16 && y == 14) }).is_some());
     }
 
     /// Creates a line from the upscaled OCR result.
