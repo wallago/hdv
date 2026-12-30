@@ -373,15 +373,16 @@ async fn visit_item(
     .await
     .map_err(|error| Error::Input(format!("Item click failed: {error}")))??;
     state.live.select(since, config.refresh_ms).await;
-    if let Some(point) = state.live.predict() {
-        tracing::debug!(?point, "Predicting chart from live average");
+    state.live.trace_selection(&item.name, since);
+    let predicted = state.live.predict();
+    if let Some(point) = predicted {
         state.live.stats.predicted += 1;
         if open_chart(interface, panel, item, point, pixels, state, chart_output).await? {
             return Ok(true);
         }
         state.live.stats.misses += 1;
         state.live.invalidate();
-        tracing::debug!("Predicted chart missed, locating it visually");
+        tracing::debug!(item=%item.name, ?point,"HDV chart prediction missed");
     }
     let mut detail_seen = false;
     for attempt in 0..2 {
@@ -404,6 +405,7 @@ async fn visit_item(
             &args.language,
         )
         .await?;
+        tracing::debug!(item=%item.name, attempt=attempt+1, ?button, "HDV chart visual check");
         if !matches!(button, scan::items::ChartButton::Unconfirmed) {
             detail_seen = true;
         }
@@ -426,6 +428,10 @@ async fn visit_item(
         )
         .await?
         {
+            if let Some(previous) = predicted {
+                let (dx, dy) = correction(previous, point);
+                tracing::debug!(item=%item.name, predicted=?previous, recovered=?point, dx, dy, "HDV chart recovered");
+            }
             state.live.learn(point);
             return Ok(true);
         }
@@ -435,6 +441,14 @@ async fn visit_item(
     }
     tracing::warn!(item = %item.name, "Chart unavailable after fresh OCR. Continuing scan");
     Ok(detail_seen)
+}
+
+/// Signed change from the prediction to the successful visual click.
+fn correction(predicted: (u32, u32), recovered: (u32, u32)) -> (i64, i64) {
+    (
+        i64::from(recovered.0) - i64::from(predicted.0),
+        i64::from(recovered.1) - i64::from(predicted.1),
+    )
 }
 
 /// A history response can shorten the wait but the chart must still be visible.
@@ -447,10 +461,12 @@ async fn open_chart(
     state: &mut ScanState,
     chart_output: Option<&scan::capture::OutputInfo>,
 ) -> Result<bool> {
-    tracing::debug!(item = %item.name, ?point, "Clicking chart");
     let since = click_chart_target(interface, point, pixels).await?;
+    tracing::debug!(item=%item.name, ?point, ?pixels, predicted=state.live.predict().is_some(),
+        response_to_press_ms=?state.live.response_age(since),
+        xwayland_verified=interface.game.x_display.is_some(), "HDV chart press");
     item.chart_button = Some(point);
-    state.live.history(since, interface.config.refresh_ms).await;
+    let history_matched = state.live.history(since, interface.config.refresh_ms).await;
     item.chart_visited = visit_item_chart(
         interface,
         panel,
@@ -459,6 +475,8 @@ async fn open_chart(
         chart_output,
     )
     .await?;
+    tracing::debug!(item=%item.name, ?point, opened=item.chart_visited,
+        history_matched, "HDV chart result");
     Ok(item.chart_visited)
 }
 
@@ -759,6 +777,12 @@ impl scan::traversal::CategoryInterface for LiveCategoryInterface<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn correction_points_from_prediction_to_successful_retry() {
+        assert_eq!(correction((450, 640), (420, 642)), (-30, 2));
+        assert_eq!(correction((455, 640), (490, 637)), (35, -3));
+    }
+
     #[tokio::test]
     async fn only_retry_a_chart_that_is_still_confirmed() {
         for (closed_after, retries, success) in

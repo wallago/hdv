@@ -88,13 +88,22 @@ pub(super) struct Stats {
     wait_ms: u128,
 }
 
+/// Retain the source of a learned click for diagnosing later misses.
+#[derive(Clone, Copy)]
+struct Calibration {
+    /// Successful visual target in screenshot pixels.
+    point: (u32, u32),
+    /// Server response paired with that visual target.
+    source: Hint,
+}
+
 /// Per-scan positions never cross a session or change of display.
 #[derive(Default)]
 pub(super) struct Live {
     /// Bounded queue. Missing events always fall back to normal scanning.
     events: Option<mpsc::Receiver<Hint>>,
     /// Successful chart centers by digit count and thousands separator count.
-    centers: HashMap<(u32, u32), (u32, u32)>,
+    centers: HashMap<(u32, u32), Calibration>,
     /// Current selection, used to correlate chart replies.
     selected: Option<Hint>,
     /// Diagnostic counters reported at scan completion.
@@ -178,15 +187,17 @@ impl Live {
     }
 
     /// History can accelerate a close check, but cannot prove a window is visible.
-    pub(super) async fn history(&mut self, since: u128, budget: u64) {
+    pub(super) async fn history(&mut self, since: u128, budget: u64) -> bool {
         if let Some(selected) = self.selected {
             if self.response(since, Some(selected), budget).await.is_some() {
                 self.stats.histories += 1;
+                return true;
             }
         } else {
             tokio::time::sleep(Duration::from_millis(budget)).await;
             self.stats.wait_ms += u128::from(budget);
         }
+        false
     }
 
     /// Distinguish IPC delivery from average availability and prediction success.
@@ -224,15 +235,38 @@ impl Live {
         }
     }
 
+    /// Trace the association and its calibration before a miss invalidates it.
+    pub(super) fn trace_selection(&self, name: &str, since: u128) {
+        let Some(event) = self.selected else {
+            tracing::debug!(item = name, "HDV chart selection without a unique response");
+            return;
+        };
+        let layout = event.layout();
+        let learned = layout.and_then(|key| self.centers.get(&key));
+        tracing::debug!(item=name, id=event.item, average=event.average, ?layout,
+            reply_ms=event.at.saturating_sub(since),
+            predicted=?learned.map(|c|c.point),
+            learned_from_id=?learned.map(|c|c.source.item),
+            learned_from_average=?learned.map(|c|c.source.average),
+            "HDV chart selection");
+    }
+
+    /// Time from the matched server packet to the chart press.
+    pub(super) fn response_age(&self, press: u128) -> Option<u128> {
+        press.checked_sub(self.selected?.at)
+    }
+
     /// Unknown widths, zero prices and missing hints use the visual path.
     pub(super) fn predict(&self) -> Option<(u32, u32)> {
-        self.centers.get(&self.selected?.layout()?).copied()
+        Some(self.centers.get(&self.selected?.layout()?)?.point)
     }
 
     /// Learn only from a visually located chart that actually opened.
     pub(super) fn learn(&mut self, point: (u32, u32)) {
-        if let Some(layout) = self.selected.and_then(Hint::layout) {
-            self.centers.insert(layout, point);
+        if let Some(source) = self.selected
+            && let Some(layout) = source.layout()
+        {
+            self.centers.insert(layout, Calibration { point, source });
         }
     }
 
@@ -310,12 +344,12 @@ mod tests {
                 let _ = tx.try_send(event);
             }
         }
-        live.history(10, 2).await;
+        assert!(!live.history(10, 2).await);
         assert_eq!(live.stats.histories, 0);
         if let Some(event) = Hint::parse("history 12 44 15 0") {
             let _ = tx.try_send(event);
         }
-        live.history(10, 2).await;
+        assert!(live.history(10, 2).await);
         assert_eq!(live.stats.histories, 1);
     }
 
@@ -347,6 +381,8 @@ mod tests {
         live.learn((320, 100));
         live.selected = Hint::parse("item 11 44 16 987654321");
         assert_eq!(live.predict(), Some((320, 100)));
+        assert_eq!(live.centers.get(&(9, 2)).map(|c| c.source.item), Some(15));
+        assert_eq!(live.response_age(34), Some(23));
         live.invalidate();
         assert_eq!(live.predict(), None);
         live.learn((325, 100));

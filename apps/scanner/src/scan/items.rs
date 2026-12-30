@@ -193,6 +193,7 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
 }
 
 /// Result of inspecting the item detail panel.
+#[derive(Debug)]
 pub(crate) enum ChartButton {
     /// An exact chart match or an empty slot at the calibrated Kama offset.
     Anchored(Option<(u32, u32)>),

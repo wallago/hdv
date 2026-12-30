@@ -139,3 +139,21 @@ The final wave is flushed when capture stops, including after a scanner failure
 or cancellation. The terminal prints cumulative capture, database and Astrub
 totals after both workers drain. Wave journals under `$XDG_DATA_HOME/hdv/scans`
 are retained for recovery; failed waves are not automatically republished.
+
+### Diagnosing missed chart clicks
+
+Run this in the terminal before login. The filter keeps startup prompts and
+chart diagnostics visible while dropping packet logs.
+
+```sh
+hdv-session --direct --debug 2>&1 | grep --line-buffered -E 'HDV chart|Listening for average|press Enter|Switch to Dofus|ERROR|WARN' | tee hdv-chart.log
+```
+
+Each selection shows the sniffer ID, average (zero means unavailable),
+layout (digits, spaces) and the calibration source. Presses show the target
+in screenshot pixels and time since the item response. Only Xwayland
+checks the cursor position. Compare history matches with visual results.
+A recovered click reports the successful retry minus the prediction.
+Positive dx means the retry moved right, positive dy means down.
+A zero correction means the same coordinates worked on retry. It does
+not prove when the game finished rendering.
