@@ -86,9 +86,8 @@ pub(super) async fn run(
     let (records, incoming) = mpsc::channel();
     let (waves, saved) = mpsc::channel();
     let (db_accepted, ready) = mpsc::channel();
-    let journal = tokio::task::spawn_blocking(move || {
-        journal_waves(&file, &incoming, &waves, every)
-    });
+    let journal =
+        tokio::task::spawn_blocking(move || journal_waves(&file, &incoming, &waves, every));
     let database =
         tokio::task::spawn_blocking(move || database_waves(&db_client, saved, &db_accepted));
     let astrub =
@@ -287,7 +286,10 @@ fn verify_queue(client: &Client, report: &mut Astrub) {
             value
                 .as_array()
                 .map(|items| {
-                    items.iter().filter_map(Value::as_u64).collect::<BTreeSet<_>>()
+                    items
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .collect::<BTreeSet<_>>()
                 })
                 .ok_or_else(|| Error::Config("Invalid queue".into()))
         });
@@ -353,10 +355,8 @@ mod tests {
 
     #[test]
     fn sends_live_wave_and_flushes_tail_on_disconnect() -> Result<()> {
-        let path = std::env::temp_dir().join(format!(
-            "hdv-wave-{}-journal.jsonl",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("hdv-wave-{}-journal.jsonl", std::process::id()));
         let (source, incoming) = mpsc::channel();
         let (outgoing, receiver) = mpsc::channel();
         let file = File::create(&path)?;
@@ -402,8 +402,12 @@ mod tests {
     fn database_failure_does_not_stop_later_waves() -> Result<()> {
         let (source, incoming) = mpsc::channel();
         let (outgoing, receiver) = mpsc::channel();
-        source.send(compact([sample(10)])).map_err(io::Error::other)?;
-        source.send(compact([sample(20)])).map_err(io::Error::other)?;
+        source
+            .send(compact([sample(10)]))
+            .map_err(io::Error::other)?;
+        source
+            .send(compact([sample(20)]))
+            .map_err(io::Error::other)?;
         drop(source);
         let result = database_waves(&Flaky(std::cell::Cell::new(false)), incoming, &outgoing);
         drop(outgoing);
