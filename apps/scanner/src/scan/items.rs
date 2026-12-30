@@ -194,6 +194,8 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
 
 /// Result of inspecting the item detail panel.
 pub(crate) enum ChartButton {
+    /// An exact chart match or an empty slot at the calibrated Kama offset.
+    Anchored(Option<(u32, u32)>),
     /// The price row was confirmed, with or without a chart button.
     Confirmed(Option<(u32, u32)>),
     /// The price row could not be recognized.
@@ -232,6 +234,8 @@ pub(crate) struct PriceRow {
     pixels: Vec<u8>,
     /// Previous price strip, used to detect a panel that has not refreshed yet.
     previous: Vec<u8>,
+    /// Geometry learned from a scored graph beside a single Kama symbol.
+    graph: Option<Graph>,
     /// Fixed height of the average price line in this layout.
     center_y: u32,
 }
@@ -286,14 +290,25 @@ async fn find_button(
 ) -> Result<ChartButton> {
     if let Some(row) = cache.as_mut()
         && row.matches(image)?
-        && let Some(point) = chart_icon(image, detail, row, unit)
     {
-        // A new item can still show the last price. Wait for a fresh capture
-        // and allow equal prices on the second, OCR-backed observation.
+        // Equal prices may still belong to the previous item.
         if row.unchanged_price(image, detail.right)? {
             return Ok(ChartButton::Unconfirmed);
         }
-        return Ok(ChartButton::Confirmed(Some(point)));
+        let kama = row.kama(image, detail, unit);
+        if let (Some(graph), Some(symbol)) = (&row.graph, kama)
+            && let Some(result) = graph.inspect(image, detail, symbol)
+        {
+            tracing::debug!(
+                chart_present = matches!(result, ChartButton::Anchored(Some(_))),
+                "Matched calibrated Kama offset"
+            );
+            return Ok(result);
+        }
+        if let Some((point, span)) = chart_icon(image, detail, row, unit) {
+            row.graph = Graph::learn(image, detail, kama, point, span);
+            return Ok(ChartButton::Confirmed(Some(point)));
+        }
     }
 
     *cache = None;
@@ -308,25 +323,145 @@ async fn find_button(
     };
     let mut row = PriceRow {
         previous: Vec::new(),
+        graph: None,
         label,
         pixels: image.grayscale_crop(label)?,
         center_y: u32::midpoint(price.top, price.bottom),
     };
     // The full OCR bounds can include thousands groups. Never target a price digit.
-    let point = chart_icon(image, detail, &row, unit).filter(|&(x, _)| x > price.right);
-    if point.is_some() {
-        row.unchanged_price(image, detail.right)?;
-        *cache = Some(row);
+    let Some((point, span)) =
+        chart_icon(image, detail, &row, unit).filter(|&((x, _), _)| x > price.right)
+    else {
+        return Ok(ChartButton::Confirmed(None));
+    };
+    row.graph = Graph::learn(image, detail, row.kama(image, detail, unit), point, span);
+    row.unchanged_price(image, detail.right)?;
+    *cache = Some(row);
+    Ok(ChartButton::Confirmed(Some(point)))
+}
+
+/// A single compact gold mark on the average price line.
+#[derive(Clone, Copy)]
+struct Kama {
+    /// Horizontal center in screenshot pixels.
+    x: u32,
+    /// Width used to reject fragments and changes of scale.
+    width: u32,
+}
+
+impl PriceRow {
+    /// Reject scattered gold or multiple symbols instead of guessing which one to follow.
+    fn kama(&self, image: &Screenshot, detail: Rect, unit: u32) -> Option<Kama> {
+        let start = self.label.right.max(detail.left);
+        let end = detail.right.min(self.label.left.saturating_add(21 * unit));
+        let mut left = end;
+        let mut right = start;
+        let mut count = 0;
+        let top = self.center_y.saturating_sub(unit / 2).max(detail.top);
+        let bottom = self.center_y.saturating_add(unit / 2).min(detail.bottom);
+        for y in top..bottom {
+            for x in start..end {
+                if gold_pixel(image.pixel(x, y)) {
+                    left = left.min(x);
+                    right = right.max(x);
+                    count += 1;
+                }
+            }
+        }
+        let width = right.checked_sub(left)? + 1;
+        (width >= 3 && width <= unit && count >= width * width / 5).then_some(Kama {
+            x: u32::midpoint(left, right),
+            width,
+        })
     }
-    Ok(ChartButton::Confirmed(point))
+}
+
+/// A verified chart shape and its position relative to the moving currency symbol.
+struct Graph {
+    /// Width of the currency mark.
+    kama_width: u32,
+    /// Horizontal distance from the currency center to the graph center.
+    offset: u32,
+    /// Vertical center on the fixed price line.
+    y: u32,
+    /// Half width of the sampled square.
+    radius: u32,
+    /// Bright axes and inner strokes from the calibration frame.
+    mask: Vec<bool>,
+}
+
+impl Graph {
+    /// Only learn from a symbol at the expected distance from a scored chart.
+    fn learn(
+        image: &Screenshot,
+        detail: Rect,
+        kama: Option<Kama>,
+        (x, y): (u32, u32),
+        span: u32,
+    ) -> Option<Self> {
+        let kama = kama?;
+        let offset = x.checked_sub(kama.x)?;
+        if !(span..=5 * span / 2).contains(&offset) {
+            return None;
+        }
+        let radius = span / 2;
+        let mask = graph_mask(image, detail, x, y, radius)?;
+        Some(Self {
+            kama_width: kama.width,
+            offset,
+            y,
+            radius,
+            mask,
+        })
+    }
+
+    /// A partial or shifted glyph needs normal detection and a fresh capture.
+    fn inspect(&self, image: &Screenshot, detail: Rect, kama: Kama) -> Option<ChartButton> {
+        if kama.width.abs_diff(self.kama_width) > 1 {
+            return None;
+        }
+        let x = kama.x.checked_add(self.offset)?;
+        let mask = graph_mask(image, detail, x, self.y, self.radius)?;
+        if mask == self.mask {
+            Some(ChartButton::Anchored(Some((x, self.y))))
+        } else if !mask.contains(&true) {
+            Some(ChartButton::Anchored(None))
+        } else {
+            None
+        }
+    }
+}
+
+/// Sample the expected chart slot only when it fits inside the detail panel.
+fn graph_mask(image: &Screenshot, detail: Rect, x: u32, y: u32, radius: u32) -> Option<Vec<bool>> {
+    let left = x.checked_sub(radius)?;
+    let top = y.checked_sub(radius)?;
+    if left < detail.left
+        || top < detail.top
+        || x + radius >= detail.right
+        || y + radius >= detail.bottom
+    {
+        return None;
+    }
+    Some(
+        (top..=y + radius)
+            .flat_map(|py| (left..=x + radius).map(move |px| chart_ink(image.pixel(px, py))))
+            .collect(),
+    )
 }
 
 /// Require both a white graph and the gold kama glyph immediately to its left.
 /// Scan past the variable-width digits. Multiple separated matches are unsafe.
-fn chart_icon(image: &Screenshot, detail: Rect, row: &PriceRow, unit: u32) -> Option<(u32, u32)> {
+fn chart_icon(
+    image: &Screenshot,
+    detail: Rect,
+    row: &PriceRow,
+    unit: u32,
+) -> Option<((u32, u32), u32)> {
     let bright = |x, y| chart_ink(image.pixel(x, y));
     let mut button: Option<(u32, u32)> = None;
     let mut best_score = 0;
+    let mut best_span = 0;
     let left = row.label.right.max(detail.left);
     let right = detail.right.min(row.label.left.saturating_add(21 * unit));
     for span in ((unit * 3 / 5).clamp(7, 20)..=(unit * 9 / 10).clamp(9, 24)).rev() {
@@ -350,12 +485,18 @@ fn chart_icon(image: &Screenshot, detail: Rect, row: &PriceRow, unit: u32) -> Op
                 }
                 if score > best_score {
                     best_score = score;
+                    best_span = span;
                     button = Some(point);
                 }
             }
         }
     }
-    button
+    button.map(|point| (point, best_span))
+}
+
+/// Gold pixels shared by calibration and the quick currency lookup.
+fn gold_pixel([red, green, blue]: [u8; 3]) -> bool {
+    red >= 160 && green >= 110 && red.saturating_sub(blue) >= 80 && green.saturating_sub(blue) >= 45
 }
 
 /// In the HDV theme the kama symbol is about two graph widths before the center.
@@ -366,12 +507,7 @@ fn kama_before_graph((x, y): (u32, u32), span: u32, pixel: impl Fn(u32, u32) -> 
     let mut gold = 0;
     for py in y - span / 2..y + span / 2 {
         for px in left..x - span {
-            let [red, green, blue] = pixel(px, py);
-            if red >= 160
-                && green >= 110
-                && red.saturating_sub(blue) >= 80
-                && green.saturating_sub(blue) >= 45
-            {
+            if gold_pixel(pixel(px, py)) {
                 gold += 1;
             }
         }
@@ -426,7 +562,7 @@ fn price_label(lines: &[OcrLine], crop: Rect) -> Option<Rect> {
     None
 }
 
-/// Neutral bright pixels used by both detection and the pre-click check.
+/// Neutral bright pixels shared by detection, template matching and the pre-click check.
 fn chart_ink(pixel @ [red, green, blue]: [u8; 3]) -> bool {
     luminance(pixel) >= 140 && red.max(green).max(blue) - red.min(green).min(blue) <= 45
 }
@@ -754,6 +890,7 @@ mod tests {
         };
         let mut cache = Some(PriceRow {
             previous: Vec::new(),
+            graph: None,
             label,
             pixels: price_line(&[140], true, true).grayscale_crop(label)?,
             center_y: 20,
@@ -762,13 +899,34 @@ mod tests {
             let frame = price_line(&[expected], true, true);
             let result =
                 find_button(&frame, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
-            assert!(
-                matches!(result, ChartButton::Confirmed(Some((x,y))) if x == expected && y == 20)
-            );
+            if expected == 140 {
+                assert!(matches!(result, ChartButton::Confirmed(Some((140, 20)))));
+            } else {
+                assert!(matches!(result, ChartButton::Anchored(Some((x, 20))) if x == expected));
+            }
         }
         let stale = price_line(&[125], true, true);
         let result = find_button(&stale, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
         assert!(matches!(result, ChartButton::Unconfirmed));
+        let empty =
+            Screenshot::fixture(
+                360,
+                60,
+                |x, y| {
+                    if x >= 110 { [32; 3] } else { stale.pixel(x, y) }
+                },
+            );
+        let result = find_button(&empty, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        assert!(matches!(result, ChartButton::Anchored(None)));
+        let shifted = Screenshot::fixture(360, 60, |x, y| {
+            if x >= 110 {
+                stale.pixel(x - 2, y)
+            } else {
+                stale.pixel(x, y)
+            }
+        });
+        let result = find_button(&shifted, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        assert!(matches!(result, ChartButton::Confirmed(Some((127, 20)))));
         let Some(row) = cache else {
             return Err(Error::Ocr("lost price anchor".into()));
         };
@@ -778,6 +936,7 @@ mod tests {
             price_line(&[140], false, true),
             price_line(&[140, 210], true, true),
         ] {
+            assert!(row.kama(&frame, detail, 18).is_none());
             assert!(chart_icon(&frame, detail, &row, 18).is_none());
         }
         Ok(())
