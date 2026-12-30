@@ -131,9 +131,7 @@ fn terminal_id(window: &Value, output: &str) -> Option<u64> {
     let title = window["title"].as_str()?;
     let pane = title.trim();
     if window["app_id"] == "com.mitchellh.ghostty"
-        && pane.contains(&format!(
-            "HDV · Enter then switch to Dofus in 5s ({output})"
-        ))
+        && pane.contains(&format!("HDV · Prices → Enter → Dofus in 5s ({output})"))
     {
         return window["id"].as_u64();
     }
@@ -207,8 +205,17 @@ pub(crate) async fn focus_window(niri: &str, id: u64) -> Result<()> {
     reason = "The switch prompt must stay visible at every log level"
 )]
 pub(crate) async fn wait_for_game(niri: &str, output: &str, id: Option<u64>) -> Result<Game> {
-    eprintln!("Switch to Dofus now. Scanning starts in 5 seconds.");
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let start = tokio::time::Instant::now();
+    if std::env::var_os("HDV_PANEL").is_some() {
+        for second in 0..5 {
+            eprintln!("@hdv countdown {}", 5 - second);
+            tokio::time::sleep_until(start + Duration::from_secs(second + 1)).await;
+        }
+        eprintln!("@hdv countdown 0");
+    } else {
+        eprintln!("Switch to Dofus now. Scanning starts in 5 seconds.");
+        tokio::time::sleep_until(start + Duration::from_secs(5)).await;
+    }
     let current = response_payload(
         capture::niri_json(niri, "focused-window").await?,
         "FocusedWindow",
@@ -232,13 +239,13 @@ mod tests {
     #[test]
     fn terminal_uses_the_pane_title_and_live_window_id() {
         let mut window = json!({"id":3,"app_id":"com.mitchellh.ghostty",
-            "title":"nix-config | HDV · Enter then switch to Dofus in 5s (auto)"});
+            "title":"nix-config | HDV · Prices → Enter → Dofus in 5s (auto)"});
         assert_eq!(terminal_id(&window, "auto"), Some(3));
         window["id"] = json!(77);
-        window["title"] = json!("elsewhere | HDV · Enter then switch to Dofus in 5s (auto)");
+        window["title"] = json!("elsewhere | HDV · Prices → Enter → Dofus in 5s (auto)");
         assert_eq!(terminal_id(&window, "auto"), Some(77));
         assert_eq!(terminal_id(&window, "DP-2"), None);
-        window["title"] = json!("HDV · Enter then switch to Dofus in 5s (DP-2)");
+        window["title"] = json!("HDV · Prices → Enter → Dofus in 5s (DP-2)");
         assert_eq!(terminal_id(&window, "DP-2"), Some(77));
         window["app_id"] = json!("zen.static");
         assert_eq!(terminal_id(&window, "DP-2"), None);

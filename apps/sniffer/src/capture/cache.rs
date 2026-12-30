@@ -34,6 +34,11 @@ fn location() -> Option<std::path::PathBuf> {
 }
 
 impl Snapshot {
+    /// Number of usable item prices when capture starts.
+    pub(super) fn len(&self) -> usize {
+        self.prices.len()
+    }
+
     /// Only read once at live capture startup.
     pub(super) fn load() -> Option<Self> {
         let now = SystemTime::now()
@@ -44,7 +49,7 @@ impl Snapshot {
         if let Some(table) = &cache {
             table.announce("loaded");
         } else {
-            report("No recent table · start hdv-sniffer before login");
+            report("No recent table");
         }
         cache
     }

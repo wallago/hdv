@@ -1,6 +1,7 @@
 //! A single capture window with background wave synchronization.
 
 mod pipeline;
+mod startup;
 
 use std::{
     collections::BTreeMap,
@@ -102,7 +103,7 @@ async fn collect(
     no_top: bool,
     sender: mpsc::Sender<Record>,
 ) -> Result<std::process::ExitStatus> {
-    let (ready, listening) = mpsc::channel();
+    let (ready, listening) = tokio::sync::mpsc::unbounded_channel();
     let mut scanner = scanner_command(output, window_id, no_top);
     // Private socket pair inherited as stdin. No filesystem endpoint or daemon.
     match std::os::unix::net::UnixDatagram::pair().and_then(|(writer, reader)| {
@@ -128,12 +129,7 @@ async fn collect(
     let stop = Arc::new(AtomicBool::new(false));
     let mut capture = tokio::spawn(capture::run(options, Arc::clone(&stop)));
     let scan = async {
-        tokio::task::spawn_blocking(move || listening.recv())
-            .await?
-            .map_err(|_| Error::Config("Capture did not start".into()))?;
-        if std::env::var_os("HDV_PANEL").is_some() {
-            eprintln!("@hdv averages Waiting for an item match");
-        }
+        startup::wait(listening).await?;
         let status = scanner.status().await?;
         if std::env::var_os("HDV_PANEL").is_some() {
             eprintln!("@hdv draining yes");

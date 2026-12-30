@@ -14,9 +14,16 @@ inside the sidebar.
 ## Usage
 
 For a standalone scan, open the HDV results and run `hdv-scan --scan-item`.
-To warm the price cache, run `hdv-sniffer -v` as your regular user **before
-logging into Dofus**. Wait for `Average cache saved`, then press Ctrl+C.
-Open the HDV, run `hdv-session`, press Enter and keep the results visible.
+For a session, run `hdv-session` **before logging into Dofus**. Capture starts
+immediately. Log in, open the HDV and prepare your filters. When the panel
+shows **Press Enter when ready**, press Enter in the terminal and switch
+to Dofus within five seconds. Earlier Enter presses are ignored. Ctrl+C
+cancels the wait.
+
+By default the prompt requires a live average table. If already logged in,
+`hdv-session --use-cache` also accepts a recent table at startup. Without
+one it waits for login prices. Server matching still applies to each hint.
+
 The scanner reads the focused window and output, then checks focus before
 input. Optional `--window-id` and `--output` filters only restrict selection.
 

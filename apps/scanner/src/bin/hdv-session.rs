@@ -13,13 +13,20 @@ use std::{
 
 use clap::Parser;
 
-/// Open the HDV session. Press Enter when the game is ready.
+/// Start before login. Wait for average prices, then press Enter to start the five-second switch.
 #[derive(Parser, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent CLI switches for launch, cache, resume and scrolling"
+)]
 #[command(name = "hdv-session", version)]
 struct Args {
     /// Output containing Dofus. Auto follows its Niri workspace.
     #[arg(default_value="auto",value_parser=connector)]
     output: String,
+    /// Allow a recent cached table to unlock the Enter prompt without a new login.
+    #[arg(long)]
+    use_cache: bool,
     /// Select how the session is displayed.
     #[command(flatten)]
     display: DisplayOptions,
@@ -100,6 +107,9 @@ impl Args {
             name.push('-');
             name.push_str(&id.to_string());
         }
+        if self.use_cache {
+            name.push_str("-cached");
+        }
         if self.resume {
             name.push_str("-resume");
         }
@@ -157,15 +167,21 @@ impl Args {
         if self.no_top {
             cmd.arg("--no-top");
         }
+        cmd.env("HDV_USE_CACHE", if self.use_cache { "1" } else { "0" });
         cmd.env("HDV_RESUME", if self.resume { "1" } else { "0" });
         Ok(cmd)
     }
 
-    /// Keep the pane suspended until the user is ready to give Dofus focus.
+    /// Start listening immediately. The sniffer prompts after detecting averages.
     fn layout(&self, launcher: &str, sniffer: &str) -> String {
         let window = self
             .window_id
             .map_or_else(String::new, |id| format!(r#" "--window-id" "{id}""#));
+        let cache = if self.use_cache {
+            r#" "--use-cache""#
+        } else {
+            ""
+        };
         let resume = if self.resume { r#" "--resume""# } else { "" };
         let no_top = if self.no_top { r#" "--no-top""# } else { "" };
         let debug = if self.display.debug {
@@ -181,8 +197,8 @@ impl Args {
         let output = &self.output;
         format!(
             r#"layout {{
-    pane name="HDV · Enter then switch to Dofus in 5s ({output})" command={launcher:?} start_suspended=true focus=true {{
-        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}{no_top}{debug}{plain}
+    pane name="HDV · Prices → Enter → Dofus in 5s ({output})" command={launcher:?} focus=true {{
+        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}{no_top}{debug}{plain}{cache}
     }}
 }}
 "#
@@ -273,11 +289,19 @@ mod tests {
     }
 
     #[test]
-    fn laptop_uses_auto_and_waits_for_enter() -> Result<(), clap::Error> {
+    fn laptop_starts_capture_immediately() -> Result<(), clap::Error> {
         let args = Args::try_parse_from(["hdv-session"])?;
         assert_eq!(args.session(), "hdv");
         let text = args.layout("/bin/hdv-session", "/run/wrappers/bin/hdv-sniffer");
-        assert!(text.contains("start_suspended=true"));
+        assert!(!text.contains("start_suspended"));
+        assert!(!text.contains("--use-cache"));
+        let cached = Args::try_parse_from(["hdv-session", "--use-cache"])?;
+        assert_ne!(cached.session(), args.session());
+        assert!(
+            cached
+                .layout("/bin/hdv-session", "/bin/hdv-sniffer")
+                .contains("--use-cache")
+        );
         assert!(
             text.contains(r#"args "--direct" "--sniffer" "/run/wrappers/bin/hdv-sniffer" "auto""#)
         );

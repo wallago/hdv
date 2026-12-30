@@ -75,13 +75,22 @@ impl Default for CaptureConfig {
     }
 }
 
+/// Capture events used to gate session startup.
+#[derive(Debug)]
+pub(crate) enum Startup {
+    /// Filter installed, with the number of prices available on disk.
+    Listening(usize),
+    /// A server table arrived during this capture.
+    Live(usize),
+}
+
 /// Everything one capture run needs, from the config and the command line.
 #[derive(Clone, Debug)]
 pub(crate) struct Options {
     /// Optional nonblocking, session-local scanner feed.
     pub(crate) hints: Option<Arc<std::os::unix::net::UnixDatagram>>,
-    /// Notify the scanner only after the capture filter is installed.
-    pub(crate) ready: Option<std::sync::mpsc::Sender<()>>,
+    /// Signal capture startup and the first usable table.
+    pub(crate) ready: Option<tokio::sync::mpsc::UnboundedSender<Startup>>,
     /// Interface and port.
     pub(crate) config: CaptureConfig,
     /// Replay this pcap file instead of listening live.
@@ -137,7 +146,9 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
             .setnonblock()?;
         cap.filter(&filter, true)?;
         if let Some(ready) = &options.ready {
-            let _ = ready.send(());
+            let count = sniffer.cached.as_ref().map_or(0, cache::Snapshot::len);
+            let _ = ready.send(Startup::Listening(count));
+            sniffer.ready = Some(ready.clone());
         }
         pump(&mut cap, &mut sniffer, stop)?;
         if let Ok(stats) = cap.stats()
@@ -249,6 +260,8 @@ struct Sniffer {
     renames: std::collections::HashSet<(&'static str, String)>,
     /// Optional scanner feed. Dropped hints never delay persistence.
     hints: Option<Arc<std::os::unix::net::UnixDatagram>>,
+    /// Notify the session once, after installing live prices.
+    ready: Option<tokio::sync::mpsc::UnboundedSender<Startup>>,
     /// Latest average table per server-to-client connection.
     prices_by_flow: HashMap<(Endpoint, Endpoint), HashMap<u64, u64>>,
     /// Disk writes are disabled for offline replay and unit tests.
@@ -273,6 +286,7 @@ impl Sniffer {
             records: None,
             now: 0,
             hints: None,
+            ready: None,
             prices_by_flow: HashMap::new(),
             live: false,
             cached: None,
@@ -488,6 +502,9 @@ impl Sniffer {
             if self.hints.is_some() {
                 self.prices_by_flow
                     .insert(*key, found.items.iter().copied().collect());
+            }
+            if let Some(ready) = self.ready.take() {
+                let _ = ready.send(Startup::Live(found.items.len()));
             }
             self.averages(&found.items);
         }

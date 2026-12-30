@@ -180,6 +180,18 @@ pub(super) async fn run(mut command: Command) -> io::Result<ExitCode> {
         tokio::select! {
             result = lines.next_line() => {
                 let Some(line) = result? else { break };
+                if line.starts_with("@hdv listening ") { phase = "Waiting for login prices"; }
+                if line.starts_with("@hdv prompted ") { phase = "Press Enter when ready"; }
+                if let Some(seconds) = line.strip_prefix("@hdv countdown ") {
+                    phase = match seconds {
+                        "5" => "Switch to Dofus · 5s",
+                        "4" => "Switch to Dofus · 4s",
+                        "3" => "Switch to Dofus · 3s",
+                        "2" => "Switch to Dofus · 2s",
+                        "1" => "Switch to Dofus · 1s",
+                        _ => "Checking focus",
+                    };
+                }
                 if line.starts_with("@hdv item ") { phase = "Scanning"; }
                 if line.starts_with("@hdv draining ") { phase = "Finishing sync"; }
                 display.consume(&line);
