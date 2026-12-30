@@ -9,7 +9,8 @@ inside the sidebar.
 - Niri with the Wayland virtual pointer protocol enabled.
 - `grim` for output capture.
 - `wlrctl` for native Wayland windows or `xdotool` for fullscreen rootful Xwayland.
-- Tesseract with French and English language data (`fra` and `eng`).
+- Tesseract with French language data (`fra`). Pass `--language` for another
+  game language.
 
 ## Usage
 

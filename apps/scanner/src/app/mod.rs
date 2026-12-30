@@ -38,9 +38,12 @@ pub(crate) async fn run(args: &Args, config: Config) -> Result<()> {
 async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
     tracing::debug!(?config, "Scanner timing and scrolling");
     let live = hints::Live::start();
+    let engine = scan::ocr::Engine::new(&args.ocr_tool, &args.language);
+    engine.warm();
     let game = scan::focus::wait_for_game(&args.niri_tool, output, args.window_id).await?;
     let mut interface = LiveCategoryInterface {
         args,
+        engine: &engine,
         config,
         output: &game.output,
         game: &game,
@@ -161,8 +164,8 @@ async fn print_visible_items(
         .await
         .ok();
     for _ in 0..10_000 {
-        let page =
-            scan::items::recognize(&image, region, unit, &args.ocr_tool, &args.language).await?;
+        let page = scan::items::recognize(&image, region, unit, interface.engine, &mut state.known)
+            .await?;
         let visible_names = page_summary(&page, &visited, &unverified);
         tracing::debug!("New item page\n{visible_names}");
         let first_visit = items.len();
@@ -306,6 +309,8 @@ struct ScanState {
     completed: usize,
     /// Charts opened and closed successfully.
     charts: usize,
+    /// Cards already read, to skip them after a scroll.
+    known: scan::items::KnownCards,
     /// Stable price label and chart template.
     price_row: Option<scan::items::PriceRow>,
     /// Last confirmed chart header.
@@ -333,15 +338,16 @@ impl ScanState {
     /// Report from the outer scan scope so errors also retain the final counters.
     fn report(&self, finished: bool) {
         let (calls, ms) = scan::ocr::totals();
+        let reused = self.known.reused;
         self.live.report(finished);
         if std::env::var_os("HDV_PANEL").is_some() {
             eprintln!(
                 "@hdv scan {} items · {} charts opened",
                 self.completed, self.charts
             );
-            eprintln!("@hdv ocr {calls} calls · {ms} ms");
+            eprintln!("@hdv ocr {calls} calls · {ms} ms · {reused} rows reused");
         } else if finished {
-            tracing::info!("OCR {calls} calls in {ms} ms");
+            tracing::info!("OCR {calls} calls in {ms} ms, {reused} rows reused after scrolling");
         }
     }
 }
@@ -396,14 +402,9 @@ async fn visit_item(
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let current = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&current)?;
-        let button = scan::items::chart_button(
-            &current,
-            panel,
-            &mut state.price_row,
-            &args.ocr_tool,
-            &args.language,
-        )
-        .await?;
+        let button =
+            scan::items::chart_button(&current, panel, &mut state.price_row, interface.engine)
+                .await?;
         if !matches!(button, scan::items::ChartButton::Unconfirmed) {
             detail_seen = true;
         }
@@ -490,8 +491,7 @@ async fn visit_item_chart(
             let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
             let chart = scan::hdv::Screenshot::decode(&png)?;
             if let Some(close) =
-                scan::items::chart_close(&chart, &args.ocr_tool, &args.language, chart_cache)
-                    .await?
+                scan::items::chart_close(&chart, interface.engine, chart_cache).await?
             {
                 break scan::pointer::Target {
                     point: close,
@@ -602,6 +602,8 @@ struct LiveCategoryInterface<'a> {
     config: Config,
     /// Scanner commands and OCR language.
     args: &'a Args,
+    /// Tesseract, already loading when the scan starts.
+    engine: &'a scan::ocr::Engine,
     /// Niri window selected before the first capture.
     game: &'a scan::focus::Game,
     /// Wayland connector name.
@@ -632,8 +634,7 @@ impl LiveCategoryInterface<'_> {
             panel.region,
             panel.title.bottom - panel.title.top,
             scrollbar,
-            &self.args.ocr_tool,
-            &self.args.language,
+            self.engine,
         )
         .await?;
         let region = page.region;
@@ -654,14 +655,12 @@ impl LiveCategoryInterface<'_> {
         image: &scan::hdv::Screenshot,
         png: &[u8],
     ) -> Result<scan::hdv::CachedPanel> {
-        let program = &self.args.ocr_tool;
-        let language = &self.args.language;
-        let result = scan::ocr::recognize(program, language, png).await?;
+        let result = self.engine.recognize(png).await?;
         let title = if let Ok(title) = scan::hdv::find_title(&result.words, &result.lines) {
             title
         } else {
             let mask = image.title_mask()?;
-            let result = scan::ocr::recognize(program, language, &mask).await?;
+            let result = self.engine.recognize(&mask).await?;
             scan::hdv::find_title(&result.words, &result.lines)?
         };
 
@@ -672,7 +671,7 @@ impl LiveCategoryInterface<'_> {
                     return Err(Error::Ocr(error));
                 };
                 let crop = image.masked_title_crop(region)?;
-                let result = scan::ocr::recognize_line(program, language, &crop).await?;
+                let result = self.engine.recognize_line(&crop).await?;
                 let title =
                     scan::hdv::find_title(&result.words, &result.lines)?.to_screen_rect(region);
                 scan::hdv::CachedPanel::new(image, title, self.args.scan_items)

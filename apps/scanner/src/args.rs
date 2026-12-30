@@ -60,7 +60,7 @@ pub struct Args {
     #[arg(long, default_value = "tesseract")]
     pub ocr_tool: String,
     /// Tesseract language model(s), for example fra+eng.
-    #[arg(long, default_value = "fra+eng")]
+    #[arg(long, default_value = "fra")]
     pub language: String,
 }
 
@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(args.capture_tool, "grim");
         assert_eq!(args.niri_tool, "niri");
         assert_eq!(args.ocr_tool, "tesseract");
-        assert_eq!(args.language, "fra+eng");
+        assert_eq!(args.language, "fra");
         Ok(())
     }
 
