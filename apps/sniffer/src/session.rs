@@ -20,7 +20,7 @@ use crate::{
     capture::{self, Options},
     config::Config,
     error::{Error, Result},
-    upload::{Batch, Client, Record, SupabaseConfig},
+    upload::{Batch, Client, Record},
 };
 
 /// Lot positions in the sniffer payload.
@@ -64,7 +64,15 @@ pub(crate) async fn run(args: &Args, options: Options, config: &Config) -> Resul
     if options.read.is_some() {
         return Err(Error::Config("Sessions require live capture".into()));
     }
-    pipeline::run(options, output, args.window_id, args.no_top, client, config).await
+    pipeline::run(
+        options,
+        output,
+        args.window_id,
+        args.no_top,
+        client,
+        &config.supabase,
+    )
+    .await
 }
 
 /// Build the scanner command, preserving the default rewind unless explicitly disabled.
@@ -315,7 +323,7 @@ mod tests {
                 prices: vec![price, 7889, 0, 0],
             })
         };
-        assert!(compact([]).lots.is_empty());
+        assert_eq!(compact([]).lots, []);
         let batch = compact([sample(692), sample(1487)]);
         assert_eq!(batch.lots.len(), 1);
         assert_eq!(differences(&batch, &BTreeMap::new()), Vec::<Value>::new());

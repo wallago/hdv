@@ -244,7 +244,14 @@ mod tests {
             ..args
         }
         .run_here(&dir.join("hdv-session"))?;
-        let expected = ["--scan-output", "auto", "-v", "--window-id", "5", "--no-top"];
+        let expected = [
+            "--scan-output",
+            "auto",
+            "-v",
+            "--window-id",
+            "5",
+            "--no-top",
+        ];
         assert!(current.get_args().eq(expected));
         fs::remove_file(dir.join("hdv-scan"))?;
         fs::remove_dir(&dir)?;

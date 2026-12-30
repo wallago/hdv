@@ -748,7 +748,11 @@ fn persistent_sidebar_region(
     // change the results pane as well, before accepting any click geometry.
     let bottom = (sample_end..image.height)
         .find(|&y| shared_footer(image, left, split, right, y, unit, fill))?;
-    tracing::info!(split, bottom, "Confirmed persistent item results boundaries");
+    tracing::info!(
+        split,
+        bottom,
+        "Confirmed persistent item results boundaries"
+    );
     Some(Rect {
         left,
         top: seam.saturating_add(unit),
@@ -1281,12 +1285,10 @@ mod tests {
             assert_eq!(panel.results.bottom, top + 370 * scale);
             assert!(panel.track.is_none());
             assert!(panel.observe(&image).is_ok());
-            assert!(!crate::scan::items::card_rows(
-                &image,
-                panel.results,
-                title.bottom - title.top,
-            )
-            .is_empty());
+            assert_ne!(
+                crate::scan::items::card_rows(&image, panel.results, title.bottom - title.top),
+                []
+            );
             assert!(CachedPanel::new(&fixture(false), title, true).is_err());
         }
         Ok(())

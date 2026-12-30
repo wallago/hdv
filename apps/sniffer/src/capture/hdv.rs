@@ -785,9 +785,9 @@ mod tests {
         let data = equipment_response(
             10155,
             &[
-                equipment_offer(127301, 10155, &[65000, 0, 0, 0]),
-                equipment_offer(127302, 10155, &[60000, 0, 0, 0]),
-                equipment_offer(346129, 10155, &[60000, 0, 0, 0]),
+                equipment_offer(127_301, 10155, &[65000, 0, 0, 0]),
+                equipment_offer(127_302, 10155, &[60000, 0, 0, 0]),
+                equipment_offer(346_129, 10155, &[60000, 0, 0, 0]),
             ],
         );
         assert_eq!(
@@ -808,7 +808,7 @@ mod tests {
         for offers in [
             [
                 equipment_offer(100, 10155, &[60000, 0, 0, 0]),
-                equipment_offer(101, 10155, &[70000, 700000, 0, 0]),
+                equipment_offer(101, 10155, &[70000, 700_000, 0, 0]),
             ],
             [
                 equipment_offer(100, 10155, &[60000, 0, 0, 0]),
