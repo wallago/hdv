@@ -38,6 +38,17 @@ pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
 }
 
 impl ItemRow {
+    /// A visible card whose chart has not been looked for yet.
+    fn new(name: String, category: String, bounds: Rect) -> Self {
+        Self {
+            name,
+            category,
+            bounds,
+            chart_button: None,
+            chart_visited: false,
+        }
+    }
+
     /// Identifies a visited item independently of its position on the page.
     pub(crate) fn visit_key(&self) -> (String, String) {
         let key = |text: &str| {
@@ -50,13 +61,66 @@ impl ItemRow {
     }
 }
 
-/// Detects result cards and reads the text column in each card.
+/// Pixels ignored at the top and bottom of a card when comparing it.
+const CARD_EDGE: usize = 3;
+/// Largest vertical difference between two detections of the same card.
+const CARD_SHIFT: usize = 2;
+/// Largest brightness difference for a pixel to count as unchanged.
+const CARD_NOISE: u8 = 12;
+
+/// Text column of a card that has already been read.
+struct KnownCard {
+    /// Recognised item name.
+    name: String,
+    /// Recognised category beneath the name.
+    category: String,
+    /// Brightness of the text column, one row of pixels after another.
+    pixels: Vec<Vec<u8>>,
+}
+
+impl KnownCard {
+    /// Compare every pixel, so names one accent apart never match. A card that
+    /// changed in any way, for example under the pointer, is read again.
+    fn matches(&self, current: &[Vec<u8>]) -> bool {
+        let height = self.pixels.len().min(current.len());
+        if self.pixels.len().abs_diff(current.len()) > CARD_SHIFT || height <= 4 * CARD_EDGE {
+            return false;
+        }
+        let same = |saved: &[Vec<u8>], fresh: &[Vec<u8>]| {
+            saved.iter().zip(fresh).all(|(saved, fresh)| {
+                saved.len() == fresh.len()
+                    && saved
+                        .iter()
+                        .zip(fresh)
+                        .all(|(a, b)| a.abs_diff(*b) <= CARD_NOISE)
+            })
+        };
+        let inner = CARD_EDGE..height - CARD_EDGE;
+        (0..=CARD_SHIFT).any(|shift| {
+            let moved = inner.start + shift..inner.end;
+            let still = inner.start..inner.end - shift;
+            same(&self.pixels[still.clone()], &current[moved.clone()])
+                || same(&self.pixels[moved], &current[still])
+        })
+    }
+}
+
+/// Cards from the previous page, recognised by their pixels after a scroll.
+#[derive(Default)]
+pub(crate) struct KnownCards {
+    /// Cards read or recognised on the last page.
+    cards: Vec<KnownCard>,
+    /// Cards that did not need OCR during this scan.
+    pub(crate) reused: usize,
+}
+
+/// Detects result cards and reads the text of those not seen on the last page.
 pub(crate) async fn recognize(
     image: &Screenshot,
     region: Rect,
     title_height: u32,
-    program: &str,
-    language: &str,
+    engine: &ocr::Engine,
+    known: &mut KnownCards,
 ) -> Result<Vec<ItemRow>> {
     let rows = card_rows(image, region, title_height);
     if rows.is_empty() {
@@ -64,20 +128,46 @@ pub(crate) async fn recognize(
             "no complete item cards found in the HDV results pane".to_string(),
         ));
     }
+    let previous = std::mem::take(&mut known.cards);
+    let cards: Vec<_> = rows
+        .into_iter()
+        .map(|row| {
+            let pixels = image.brightness(item_text_region(row));
+            let seen = previous.iter().find(|card| card.matches(&pixels));
+            (row, pixels, seen)
+        })
+        .collect();
+    let unread: Vec<_> = cards
+        .iter()
+        .filter(|(_, _, seen)| seen.is_none())
+        .map(|&(row, ..)| row)
+        .collect();
     let text_region = item_text_region(region);
-    let crop = image.grayscale_crop(text_region)?;
-    let result = ocr::recognize(program, language, &crop).await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        if let Some(item) = item_from_lines(&result.lines, text_region, row) {
-            items.push(item);
-            continue;
-        }
-
-        let text_region = item_text_region(row);
-        let crop = image.grayscale_crop(text_region)?;
-        let result = ocr::recognize(program, language, &crop).await?;
-        if let Some(item) = item_from_lines(&result.lines, text_region, row) {
+    let lines = if unread.is_empty() {
+        Vec::new()
+    } else {
+        let crop = image.grayscale_rows(text_region, &unread)?;
+        engine.recognize(&crop).await?.lines
+    };
+    let mut items = Vec::with_capacity(cards.len());
+    for (row, pixels, seen) in cards {
+        let item = if let Some(card) = seen {
+            known.reused += 1;
+            Some(ItemRow::new(card.name.clone(), card.category.clone(), row))
+        } else if let Some(item) = item_from_lines(&lines, text_region, row) {
+            Some(item)
+        } else {
+            let text_region = item_text_region(row);
+            let crop = image.grayscale_crop(text_region)?;
+            let result = engine.recognize(&crop).await?;
+            item_from_lines(&result.lines, text_region, row)
+        };
+        if let Some(item) = item {
+            known.cards.push(KnownCard {
+                name: item.name.clone(),
+                category: item.category.clone(),
+                pixels,
+            });
             items.push(item);
         }
     }
@@ -183,13 +273,7 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
         .map(|(_, text)| text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    Some(ItemRow {
-        name,
-        category,
-        bounds: row,
-        chart_button: None,
-        chart_visited: false,
-    })
+    Some(ItemRow::new(name, category, row))
 }
 
 /// Result of inspecting the item detail panel.
@@ -325,12 +409,11 @@ pub(crate) async fn chart_button(
     image: &Screenshot,
     panel: &super::hdv::CachedPanel,
     cache: &mut Option<PriceRow>,
-    program: &str,
-    language: &str,
+    engine: &ocr::Engine,
 ) -> Result<ChartButton> {
     let detail = detail_region(image, panel.region, panel.results, panel.title)?;
     let unit = panel.title.bottom - panel.title.top;
-    find_button(image, detail, unit, cache, program, language).await
+    find_button(image, detail, unit, cache, engine).await
 }
 
 /// Locate a single button in the validated left panel.
@@ -339,8 +422,7 @@ async fn find_button(
     detail: Rect,
     unit: u32,
     cache: &mut Option<PriceRow>,
-    program: &str,
-    language: &str,
+    engine: &ocr::Engine,
 ) -> Result<ChartButton> {
     if let Some(row) = cache.as_mut() {
         if !row.matches(image)? {
@@ -375,7 +457,7 @@ async fn find_button(
 
     tracing::debug!("Falling back to price label OCR");
     let crop = image.grayscale_crop(detail)?;
-    let result = ocr::recognize(program, language, &crop).await?;
+    let result = engine.recognize(&crop).await?;
     let Some(price) = price_label(&result.lines, detail) else {
         return Ok(ChartButton::Unconfirmed);
     };
@@ -874,8 +956,7 @@ async fn capture_header(program: &str, geometry: &str) -> Result<Vec<u8>> {
 /// A missing chart title is recoverable. A visible chart without a safe close target is not.
 pub(crate) async fn chart_close(
     image: &Screenshot,
-    program: &str,
-    language: &str,
+    engine: &ocr::Engine,
     cache: &mut Option<CachedChart>,
 ) -> Result<Option<(u32, u32)>> {
     if let Some(saved) = cache.as_ref()
@@ -885,7 +966,7 @@ pub(crate) async fn chart_close(
     }
 
     let mask = image.title_mask()?;
-    let result = ocr::recognize(program, language, &mask).await?;
+    let result = engine.recognize(&mask).await?;
     let Some(title) = chart_title(&result.lines) else {
         return Ok(None);
     };
@@ -978,6 +1059,10 @@ mod tests {
     use super::*;
     use crate::scan::types::OcrWord;
 
+    fn engine(program: &str) -> ocr::Engine {
+        ocr::Engine::new(program, "fra")
+    }
+
     fn row(name: &str) -> ItemRow {
         ItemRow {
             name: name.to_string(),
@@ -998,6 +1083,89 @@ mod tests {
         assert_eq!(row("Riz Cola").visit_key(), row("RizCola").visit_key());
         assert_eq!(row("Blé d’Or").visit_key(), row("ble d'or").visit_key());
         assert_ne!(row("Blé").visit_key(), row("Citron").visit_key());
+    }
+
+    /// Cards 40 pixels high on a dark list. Each letter is a distinct bar pattern.
+    fn list(letters: &str, top: u32) -> (Screenshot, Vec<Rect>) {
+        let card = |index: u32| Rect {
+            left: 0,
+            right: 200,
+            top: top + index * 44,
+            bottom: top + index * 44 + 40,
+        };
+        let codes: Vec<u32> = letters.chars().map(u32::from).collect();
+        let cards = (0..).zip(&codes).map(|(index, _)| card(index)).collect();
+        let image = Screenshot::fixture(200, 260, |x, y| {
+            let Some(row) = y.checked_sub(top).filter(|row| row % 44 < 40) else {
+                return [20, 22, 30];
+            };
+            let Some(code) = codes.get((row / 44) as usize) else {
+                return [20, 22, 30];
+            };
+            let bit = x.saturating_sub(30) / 6;
+            if (30..78).contains(&x) && (10..20).contains(&(row % 44)) && code >> bit & 1 == 1 {
+                [235; 3]
+            } else {
+                [42, 48, 70]
+            }
+        });
+        (image, cards)
+    }
+
+    /// Remember a page as if its cards had just been read.
+    fn remember(letters: &str, top: u32) -> KnownCards {
+        let (image, cards) = list(letters, top);
+        KnownCards {
+            cards: letters
+                .chars()
+                .zip(cards)
+                .map(|(letter, row)| KnownCard {
+                    name: letter.to_string(),
+                    category: "Fruit".to_string(),
+                    pixels: image.brightness(item_text_region(row)),
+                })
+                .collect(),
+            reused: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn cards_seen_before_a_scroll_are_not_read_again() -> Result<()> {
+        let mut known = remember("ABCDE", 6);
+        let (image, _) = list("BCDE", 13);
+        let region = Rect {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 260,
+        };
+        // Any OCR call would fail.
+        let items = recognize(&image, region, 14, &engine("false"), &mut known).await?;
+        let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["B", "C", "D", "E"]);
+        assert_eq!(items[0].bounds.top, 13);
+        assert_eq!(known.reused, 4);
+
+        // F is new, so the page needs a read.
+        let (image, _) = list("CDEF", 6);
+        assert!(
+            recognize(&image, region, 14, &engine("false"), &mut known)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_difference_makes_a_card_unknown() {
+        let known = remember("A", 6);
+        let (image, cards) = list("A", 6);
+        let mut pixels = image.brightness(item_text_region(cards[0]));
+        assert!(known.cards[0].matches(&pixels));
+        assert!(known.cards[0].matches(&pixels[1..]));
+        // One accent of three pixels.
+        pixels[8][40..43].fill(200);
+        assert!(!known.cards[0].matches(&pixels));
     }
 
     /// Synthetic fixed label with movable currency and chart marks on a dark row.
@@ -1044,7 +1212,7 @@ mod tests {
         for expected in [140_u32, 190, 125] {
             let frame = price_line(&[expected], true, true);
             let result =
-                find_button(&frame, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+                find_button(&frame, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
             if expected == 140 {
                 assert!(matches!(result, ChartButton::Confirmed(Some((140, 20)))));
             } else {
@@ -1052,7 +1220,7 @@ mod tests {
             }
         }
         let stale = price_line(&[125], true, true);
-        let result = find_button(&stale, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        let result = find_button(&stale, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         assert!(matches!(result, ChartButton::Unconfirmed));
         let empty =
             Screenshot::fixture(
@@ -1062,7 +1230,7 @@ mod tests {
                     if x >= 110 { [32; 3] } else { stale.pixel(x, y) }
                 },
             );
-        let result = find_button(&empty, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        let result = find_button(&empty, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         assert!(matches!(result, ChartButton::Anchored(None)));
         let shifted = Screenshot::fixture(360, 60, |x, y| {
             if x >= 110 {
@@ -1071,7 +1239,8 @@ mod tests {
                 stale.pixel(x, y)
             }
         });
-        let result = find_button(&shifted, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        let result =
+            find_button(&shifted, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         assert!(matches!(result, ChartButton::Confirmed(Some((125, 20)))));
         let vertical = Screenshot::fixture(360, 60, |x, y| {
             if x >= 110 {
@@ -1081,7 +1250,7 @@ mod tests {
             }
         });
         let result =
-            find_button(&vertical, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+            find_button(&vertical, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         assert!(matches!(result, ChartButton::Confirmed(Some((125, 20)))));
         let far = Screenshot::fixture(360, 60, |x, y| {
             if x >= 110 {
@@ -1090,9 +1259,9 @@ mod tests {
                 stale.pixel(x, y)
             }
         });
-        let result = find_button(&far, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        let result = find_button(&far, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         assert!(matches!(result, ChartButton::Unconfirmed));
-        let result = find_button(&stale, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        let result = find_button(&stale, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         assert!(matches!(result, ChartButton::Anchored(Some((125, 20)))));
         let Some(row) = cache else {
             return Err(Error::Ocr("lost price anchor".into()));
@@ -1115,11 +1284,11 @@ mod tests {
         let mut cache = None;
         // A successful process with empty output models an unreadable title.
         assert!(matches!(
-            chart_close(&frame, "true", "fra", &mut cache).await,
+            chart_close(&frame, &engine("true"), &mut cache).await,
             Ok(None)
         ));
         assert!(
-            chart_close(&frame, "false", "fra", &mut cache)
+            chart_close(&frame, &engine("false"), &mut cache)
                 .await
                 .is_err()
         );
@@ -1218,7 +1387,7 @@ mod tests {
         ] {
             let (image, expected) = grouped_price(price, gap);
             let result =
-                find_button(&image, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+                find_button(&image, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
             assert!(matches!(result, ChartButton::Anchored(Some((x, 20))) if x == expected));
         }
         Ok(())
@@ -1234,12 +1403,12 @@ mod tests {
         };
         let (image, _) = grouped_price("300 000 000", 8);
         let mut cache = None;
-        find_button(&image, detail, 18, &mut cache, "no-ocr-allowed", "fra").await?;
+        find_button(&image, detail, 18, &mut cache, &engine("no-ocr-allowed")).await?;
         if let Some(row) = cache.as_mut() {
             row.retry();
         }
         assert!(
-            find_button(&image, detail, 18, &mut cache, "false", "fra")
+            find_button(&image, detail, 18, &mut cache, &engine("false"))
                 .await
                 .is_err()
         );

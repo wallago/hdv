@@ -497,7 +497,7 @@ impl Screenshot {
 
     /// Encodes the title crop with dark text on a white background.
     pub(crate) fn masked_title_crop(&self, region: Rect) -> Result<Vec<u8>> {
-        self.encode_ocr_crop(region, |[red, green, blue]| {
+        self.encode_ocr_crop(region, |_, [red, green, blue]| {
             let darkest = red.min(green).min(blue);
             let brightest = red.max(green).max(blue);
             if darkest >= 185 && brightest - darkest <= 45 {
@@ -510,13 +510,39 @@ impl Screenshot {
 
     /// Encodes an upscaled, contrast-stretched grayscale crop as PGM.
     pub(crate) fn grayscale_crop(&self, region: Rect) -> Result<Vec<u8>> {
-        self.encode_ocr_crop(region, |pixel| {
-            luminance(pixel).saturating_sub(35).saturating_mul(2)
+        self.encode_ocr_crop(region, |_, pixel| ocr_gray(pixel))
+    }
+
+    /// Like `grayscale_crop`, but black outside the given rows. Word positions
+    /// still map to the whole region.
+    pub(crate) fn grayscale_rows(&self, region: Rect, rows: &[Rect]) -> Result<Vec<u8>> {
+        self.encode_ocr_crop(region, |y, pixel| {
+            if rows.iter().any(|row| (row.top..row.bottom).contains(&y)) {
+                ocr_gray(pixel)
+            } else {
+                0
+            }
         })
     }
 
+    /// Brightness of a region, one row of pixels after another.
+    pub(crate) fn brightness(&self, region: Rect) -> Vec<Vec<u8>> {
+        (region.top..region.bottom)
+            .map(|y| {
+                (region.left..region.right)
+                    .map(|x| luminance(self.pixel(x, y)))
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Encodes a cropped image at the scale used by the OCR coordinate mapping.
-    fn encode_ocr_crop(&self, region: Rect, transform: impl Fn([u8; 3]) -> u8) -> Result<Vec<u8>> {
+    /// The transform also gets the row in the screenshot.
+    fn encode_ocr_crop(
+        &self,
+        region: Rect,
+        transform: impl Fn(u32, [u8; 3]) -> u8,
+    ) -> Result<Vec<u8>> {
         let width = region.right - region.left;
         let height = region.bottom - region.top;
         let mut pgm = Vec::new();
@@ -531,6 +557,7 @@ impl Screenshot {
         for y in 0..height * OCR_SCALE {
             for x in 0..width * OCR_SCALE {
                 pgm.push(transform(
+                    region.top + y / OCR_SCALE,
                     self.pixel(region.left + x / OCR_SCALE, region.top + y / OCR_SCALE),
                 ));
             }
@@ -542,6 +569,11 @@ impl Screenshot {
     pub(crate) fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
         self.pixels[y as usize * self.width as usize + x as usize]
     }
+}
+
+/// Stretches the contrast of light text on the dark HDV panels.
+fn ocr_gray(pixel: [u8; 3]) -> u8 {
+    luminance(pixel).saturating_sub(35).saturating_mul(2)
 }
 
 /// Converts RGB to an integer grayscale value.
