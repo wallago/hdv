@@ -708,21 +708,32 @@ impl LiveCategoryInterface<'_> {
         Ok(page)
     }
 
-    /// Locates the panel once, refining the first title box if needed.
+    /// Locates the panel once. Only the bright text is read first: on the whole
+    /// screenshot, the scene behind the panel can hide the title or give it a
+    /// box only a few pixels high.
     async fn locate_initial_panel(
         &self,
         image: &scan::hdv::Screenshot,
         png: &[u8],
     ) -> Result<scan::hdv::CachedPanel> {
-        let result = self.engine.recognize(png).await?;
-        let title = if let Ok(title) = scan::hdv::find_title(&result.words, &result.lines) {
-            title
-        } else {
-            let mask = image.title_mask()?;
-            let result = self.engine.recognize(&mask).await?;
-            scan::hdv::find_title(&result.words, &result.lines)?
-        };
+        let mask = image.title_mask()?;
+        match self.panel_from(image, &mask).await {
+            Err(Error::Ocr(error)) => {
+                tracing::debug!(%error, "Reading the whole screenshot for the HDV title");
+                self.panel_from(image, png).await
+            }
+            result => result,
+        }
+    }
 
+    /// Finds the title in one version of the screenshot, refining its box if needed.
+    async fn panel_from(
+        &self,
+        image: &scan::hdv::Screenshot,
+        encoded: &[u8],
+    ) -> Result<scan::hdv::CachedPanel> {
+        let result = self.engine.recognize(encoded).await?;
+        let title = scan::hdv::find_title(&result.words, &result.lines)?;
         match scan::hdv::CachedPanel::new(image, title, self.args.scan_items) {
             Ok(panel) => Ok(panel),
             Err(Error::Ocr(error)) => {
