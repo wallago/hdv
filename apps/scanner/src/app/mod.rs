@@ -327,10 +327,8 @@ async fn visit_item(
                 continue;
             }
         };
-        if !press_visible_chart(interface, &current, point, chart_output).await? {
-            tracing::debug!(item = %item.name, ?point, "Chart moved during hover, cancelled click");
-            continue;
-        }
+        tracing::debug!(item = %item.name, ?point, "Clicking chart");
+        click_chart_target(interface, point, current.dimensions()).await?;
         item.chart_button = Some(point);
         if visit_item_chart(
             interface,
@@ -350,47 +348,6 @@ async fn visit_item(
     }
     tracing::warn!(item = %item.name, "Chart unavailable after fresh OCR. Continuing scan");
     Ok(detail_seen)
-}
-
-/// Check the graph after moving onto it. Overlap the capture with the second
-/// half of the existing settle time and never press a stale target.
-async fn press_visible_chart(
-    interface: &LiveCategoryInterface<'_>,
-    image: &scan::hdv::Screenshot,
-    point: (u32, u32),
-    chart_output: Option<&scan::capture::OutputInfo>,
-) -> Result<bool> {
-    let game = interface.game.clone();
-    let target = scan::pointer::Target {
-        point,
-        pixels: image.dimensions(),
-    };
-    tokio::task::spawn_blocking(move || scan::pointer::position(&game, target))
-        .await
-        .map_err(|error| Error::Input(format!("Chart pointer movement failed: {error}")))??;
-
-    let settle = Duration::from_millis(interface.config.chart_settle_ms);
-    let deadline = tokio::time::Instant::now() + settle;
-    tokio::time::sleep(settle / 2).await;
-    if !scan::items::chart_stable(
-        image,
-        point,
-        &interface.args.capture_tool,
-        interface.output,
-        chart_output,
-    )
-    .await?
-    {
-        return Ok(false);
-    }
-    tokio::time::sleep_until(deadline).await;
-    let game = interface.game.clone();
-    let hold = interface.config.hold_ms;
-    tracing::debug!(?point, "Clicking chart after hover check");
-    tokio::task::spawn_blocking(move || scan::pointer::press(&game, target, hold))
-        .await
-        .map_err(|error| Error::Input(format!("Chart press failed: {error}")))??;
-    Ok(true)
 }
 
 /// Confirm the chart opened and return to HDV before the next item.
