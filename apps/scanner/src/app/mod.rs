@@ -305,7 +305,9 @@ async fn visit_item(
     for attempt in 0..2 {
         if attempt == 1 {
             // The first capture can still show the previous item's shorter price.
-            *price_row = None;
+            if let Some(row) = price_row {
+                row.retry();
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
@@ -340,6 +342,7 @@ async fn visit_item(
                 point
             }
         };
+        tracing::debug!(item = %item.name, ?point, "Clicking chart");
         item.chart_button = Some(point);
         if visit_item_chart(
             interface,
@@ -354,7 +357,6 @@ async fn visit_item(
             item.chart_visited = true;
             return Ok(true);
         }
-        *price_row = None;
         if attempt == 0 {
             tracing::info!(item = %item.name, "Chart did not open. Rechecking the price row with OCR");
         }
