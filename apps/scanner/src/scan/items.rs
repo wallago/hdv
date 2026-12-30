@@ -95,6 +95,36 @@ pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
     })
 }
 
+/// Whether the scrollbar beside the cards is clearly above the end of its track.
+/// Gives `None` without a recognised scrollbar: short lists do not have one.
+pub(crate) fn more_below(image: &Screenshot, region: Rect) -> Option<bool> {
+    let is_thumb = |x, y| {
+        let [red, green, blue] = image.pixel(x, y);
+        (120..=190).contains(&red)
+            && red.abs_diff(blue) <= 12
+            && (10..=35).contains(&red.min(blue).saturating_sub(green))
+    };
+    let gutter = region.right - (region.right - region.left) / 16..region.right.saturating_sub(2);
+    let mut thumb: Option<(u32, u32)> = None;
+    for x in gutter {
+        let mut top = None;
+        for y in region.top..region.bottom {
+            if (x..x + 3).all(|x| is_thumb(x, y)) {
+                let top = *top.get_or_insert(y);
+                if thumb.is_none_or(|(length, _)| y + 1 - top > length) {
+                    thumb = Some((y + 1 - top, y + 1));
+                }
+            } else {
+                top = None;
+            }
+        }
+    }
+    let height = region.bottom - region.top;
+    thumb
+        .filter(|&(length, _)| length >= height / 60)
+        .map(|(_, bottom)| region.bottom - bottom > height / 20)
+}
+
 impl ItemRow {
     /// A visible card whose chart has not been looked for yet.
     pub(crate) fn new(
@@ -1272,6 +1302,26 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_scrollbar_above_the_end_means_more_items() {
+        let region = Rect {
+            left: 0,
+            top: 0,
+            right: 533,
+            bottom: 657,
+        };
+        let list = |thumb: std::ops::Range<u32>| {
+            Screenshot::fixture(533, 657, |x, y| match x {
+                523..528 if thumb.contains(&y) => [153, 133, 151],
+                521..530 => [51, 47, 46],
+                _ => [74, 64, 74],
+            })
+        };
+        assert_eq!(more_below(&list(116..134), region), Some(true));
+        assert_eq!(more_below(&list(632..650), region), Some(false));
+        assert_eq!(more_below(&list(0..0), region), None);
     }
 
     /// Sizes and colours measured on a 1080p game screen, where the middle line

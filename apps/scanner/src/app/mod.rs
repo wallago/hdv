@@ -231,7 +231,14 @@ async fn print_visible_items(
     Ok(())
 }
 
-/// Tries twice to move the results, comparing only the item column.
+/// Captures to compare after one scroll before deciding that nothing moved.
+const SCROLL_CHECKS: usize = 8;
+/// Fewer captures when no movement is expected: at the top or bottom.
+const EDGE_CHECKS: usize = 2;
+
+/// Moves the results, comparing only the item column. The game can take over a
+/// second to draw a scroll, so wait for it before sending another: both would
+/// apply and skip rows. The list has ended when two scrolls change nothing.
 async fn advance_item_results(
     interface: &LiveCategoryInterface<'_>,
     panel: &scan::hdv::CachedPanel,
@@ -240,20 +247,61 @@ async fn advance_item_results(
     rewind: bool,
 ) -> Result<(scan::hdv::Screenshot, bool)> {
     let saved = scan::items::page_pixels(before, panel.results)?;
-    for attempt in 1..=2 {
-        let next = scroll_item_results(interface, panel, target, rewind).await?;
-        let pixels = scan::items::page_pixels(&next, panel.results)?;
-        let changed = saved
-            .iter()
-            .zip(&pixels)
-            .filter(|&(&before, &after)| (before >= 160) != (after >= 160))
-            .count();
-        let moved = changed > (saved.len() / 500).max(1);
-        if moved || attempt == 2 {
-            return Ok((next, moved));
+    let below = |image: &_| scan::items::more_below(image, panel.results);
+    let checks = if rewind || below(before) == Some(false) {
+        EDGE_CHECKS
+    } else {
+        SCROLL_CHECKS
+    };
+    let mut attempt = 1;
+    loop {
+        let mut next = scroll_item_results(interface, panel, target, rewind).await?;
+        for check in 0..checks {
+            if check > 0 {
+                next = capture_results(interface, panel).await?;
+            }
+            if page_moved(&saved, &scan::items::page_pixels(&next, panel.results)?) {
+                if check > 0 {
+                    tracing::debug!(check, "The list moved late");
+                    // The first changed frame can still be moving.
+                    next = capture_results(interface, panel).await?;
+                }
+                return Ok((next, true));
+            }
         }
+        let unfinished = !rewind && below(&next) == Some(true);
+        if attempt >= 2 && !unfinished {
+            return Ok((next, false));
+        }
+        if attempt >= 4 {
+            return Err(Error::Input(
+                "the list stopped scrolling before its end".to_string(),
+            ));
+        }
+        attempt += 1;
     }
-    unreachable!("the second scroll attempt always returns")
+}
+
+/// Whether enough text pixels changed for the page to have scrolled.
+fn page_moved(before: &[u8], after: &[u8]) -> bool {
+    let changed = before
+        .iter()
+        .zip(after)
+        .filter(|&(&before, &after)| (before >= 160) != (after >= 160))
+        .count();
+    changed > (before.len() / 500).max(1)
+}
+
+/// Waits for the game to draw, then captures the results.
+async fn capture_results(
+    interface: &LiveCategoryInterface<'_>,
+    panel: &scan::hdv::CachedPanel,
+) -> Result<scan::hdv::Screenshot> {
+    tokio::time::sleep(Duration::from_millis(interface.config.scroll_wait_ms)).await;
+    let png = scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
+    let image = scan::hdv::Screenshot::decode(&png)?;
+    panel.observe(&image)?;
+    Ok(image)
 }
 
 /// Scrolls over the results and validates the fresh capture.
@@ -279,11 +327,7 @@ async fn scroll_item_results(
     tokio::task::spawn_blocking(move || scan::pointer::scroll(&output, target, direction, steps))
         .await
         .map_err(|error| Error::Input(format!("Wayland results scroll failed: {error}")))??;
-    tokio::time::sleep(Duration::from_millis(interface.config.scroll_wait_ms)).await;
-    let png = scan::capture::capture_output(&interface.args.capture_tool, interface.output).await?;
-    let image = scan::hdv::Screenshot::decode(&png)?;
-    panel.observe(&image)?;
-    Ok(image)
+    capture_results(interface, panel).await
 }
 
 /// Visual calibration and optional sniffer feedback for a single scan.
