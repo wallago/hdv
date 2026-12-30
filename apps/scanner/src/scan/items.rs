@@ -270,7 +270,7 @@ pub(crate) async fn recognize(
 }
 
 /// Finds full-height card bands by sampling their background between text columns.
-pub(super) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
+pub(crate) fn card_rows(image: &Screenshot, region: Rect, title_height: u32) -> Vec<Rect> {
     let width = region.right - region.left;
     let probes = [4, 5, 6].map(|column| region.left + column * width / 10);
     let is_card = |y| {

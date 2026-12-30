@@ -125,6 +125,12 @@ before, or unreadable. Unreadable rows are still clicked. **Rows** in the panel
 shows the totals. A page gap means that two pages had no row in common, so
 rows between them may be missing. Lower `scroll_steps` if that happens.
 
+When a page shows at least two rows fewer than the fullest one, something may
+cover the list. The scanner captures it again after a short wait, then with the
+pointer moved off the list, and logs the result of each try. A capture that
+still lacks rows is saved beside the log as `last-covered.png`. It shows the
+whole game screen, so check it before sharing it.
+
 ### Session display
 
 `hdv-session` redraws a fixed panel four times per second in an interactive
