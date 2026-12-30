@@ -94,15 +94,19 @@ This setting only scopes chart hints. Astrub still targets Draconiros.
 Cached values guide clicks only and are never
 uploaded or exported. Offline replay leaves the cache untouched.
 The scanner ignores responses captured before the click and rejects
-conflicting item IDs. A matching response leaves up to 20 ms for rendering
-within the configured refresh window. Missing events use the usual wait.
+conflicting item IDs. With a sniffer connection the scanner waits up to
+250 ms for an item reply. The first matching reply shortens the remaining
+wait to at most 20 ms. Standalone and history waits still use `refresh_ms`.
 
-The first successful visual chart opening for each price format teaches
-the scanner its center. For example, `300 000 000` has nine digits and two
-spaces. Further prices with the same format reuse the measured position
-without an item screenshot or price OCR. This assumes similar digit widths.
-A prediction cannot confirm icon presence. If it misses, the scanner
-discards that position and checks the item visually.
+The first successful visual chart opening calibrates the current scan.
+The scanner measures the rendered French price label from that same frame
+and estimates how far the button moves with each digit and grouping space.
+For example, `300 000 000` has nine digits and two spaces. If the label
+width is uncertain, only previously measured formats are reused. The
+first visual check retries a conflicting price width before clicking.
+Successful predictions skip the item screenshot and price OCR. A prediction
+cannot confirm icon presence. A miss clears calibration and triggers a
+visual check. Start a new scan after changing display or UI scale.
 
 Standalone scans, missing averages and unknown formats use the gold Kama
 symbol and graph strokes in the item capture. Uncertain detections fall
@@ -119,7 +123,7 @@ bar estimates the total number of items on the market.
 
 The scanner displays **Connected** only after receiving the socket greeting
 or a matching response. Matched item and history counts show actual replies
-within the refresh window. A connection can work with zero average prices.
+within the response windows. A connection can work with zero average prices.
 In that case targeting stays visual. **Cache** shows the table size and age.
 **Lookups** counts cached, live and missing prices in the sniffer.
 **Averages** counts matches accepted by the scanner. Reopening the HDV alone may

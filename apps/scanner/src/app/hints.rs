@@ -61,6 +61,12 @@ impl Hint {
     }
 }
 
+/// Estimated amount width in thousandths of the rendered label width.
+/// Digits and grouping spaces have different advances in the HDV font.
+fn advance((digits, spaces): (u32, u32)) -> i64 {
+    i64::from(digits) * 92 + i64::from(spaces) * 41
+}
+
 /// Epoch shared with pcap timestamps.
 fn now() -> u128 {
     SystemTime::now()
@@ -104,6 +110,8 @@ pub(super) struct Live {
     events: Option<mpsc::Receiver<Hint>>,
     /// Successful chart centers by digit count and thousands separator count.
     centers: HashMap<(u32, u32), Calibration>,
+    /// Last confirmed visual center and measured width of the French price label.
+    anchor: Option<(Calibration, u32)>,
     /// Current selection, used to correlate chart replies.
     selected: Option<Hint>,
     /// Diagnostic counters reported at scan completion.
@@ -133,7 +141,7 @@ impl Live {
         live
     }
 
-    /// Consume only the existing refresh budget. Leave a frame for rendering
+    /// Use the supplied deadline. Leave a frame for rendering
     /// and coalesce conflicting replies before accepting one item.
     async fn response(&mut self, since: u128, selected: Option<Hint>, budget: u64) -> Option<Hint> {
         let start = Instant::now();
@@ -169,7 +177,10 @@ impl Live {
 
     /// Begin a new selection and discard all earlier identities.
     pub(super) async fn select(&mut self, since: u128, budget: u64) {
-        self.selected = self.response(since, None, budget).await;
+        // Extend only the wait for the first item packet. A matching reply
+        // still shortens the deadline, and standalone scans retain their timing.
+        let window = if self.events.is_some() { 250 } else { budget };
+        self.selected = self.response(since, None, window).await;
         if let Some(event) = self.selected {
             self.stats.selections += 1;
             self.stats.averages += usize::from(event.average != 0);
@@ -242,10 +253,12 @@ impl Live {
             return;
         };
         let layout = event.layout();
-        let learned = layout.and_then(|key| self.centers.get(&key));
+        let learned = layout
+            .and_then(|key| self.centers.get(&key))
+            .or_else(|| self.anchor.as_ref().map(|(c, _)| c));
         tracing::debug!(item=name, id=event.item, average=event.average, ?layout,
             reply_ms=event.at.saturating_sub(since),
-            predicted=?learned.map(|c|c.point),
+            predicted=?self.predict(),
             learned_from_id=?learned.map(|c|c.source.item),
             learned_from_average=?learned.map(|c|c.source.average),
             "HDV chart selection");
@@ -256,25 +269,54 @@ impl Live {
         press.checked_sub(self.selected?.at)
     }
 
-    /// Unknown widths, zero prices and missing hints use the visual path.
-    pub(super) fn predict(&self) -> Option<(u32, u32)> {
-        Some(self.centers.get(&self.selected?.layout()?)?.point)
+    /// A price strip from the previous selection can still be on screen.
+    /// Allow about two thirds of a digit for glyph and edge differences.
+    pub(super) fn agrees(&self, widths: Option<(u32, u32)>) -> bool {
+        let (Some((label, amount)), Some(layout)) = (widths, self.selected.and_then(Hint::layout))
+        else {
+            return true;
+        };
+        let expected = advance(layout) * i64::from(label);
+        (i64::from(amount) * 1000 - expected).abs() <= 65 * i64::from(label)
     }
 
-    /// Learn only from a visually located chart that actually opened.
-    pub(super) fn learn(&mut self, point: (u32, u32)) {
+    /// Prefer a direct measurement, otherwise shift the confirmed anchor
+    /// by the change in formatted text width. Round only the final delta.
+    pub(super) fn predict(&self) -> Option<(u32, u32)> {
+        let layout = self.selected?.layout()?;
+        if let Some(center) = self.centers.get(&layout) {
+            return Some(center.point);
+        }
+        // Avoid extrapolating beyond the game's 32-bit price range.
+        if layout.0 > 10 {
+            return None;
+        }
+        let (anchor, width) = self.anchor?;
+        let delta = (advance(layout) - advance(anchor.source.layout()?)) * i64::from(width);
+        let shift = (delta + delta.signum() * 500) / 1000;
+        let x = u32::try_from(i64::from(anchor.point.0) + shift).ok()?;
+        Some((x, anchor.point.1))
+    }
+
+    /// Only visual confirmations can train the model. Never compound predictions.
+    pub(super) fn learn(&mut self, point: (u32, u32), widths: Option<(u32, u32)>) {
         if let Some(source) = self.selected
             && let Some(layout) = source.layout()
+            && self.agrees(widths)
         {
-            self.centers.insert(layout, Calibration { point, source });
+            let calibration = Calibration { point, source };
+            self.centers.insert(layout, calibration);
+            if let Some((width, _)) = widths {
+                self.anchor = Some((calibration, width));
+                tracing::debug!(width, ?point, "HDV chart label calibrated");
+            }
         }
     }
 
-    /// Stop reusing a missed coordinate until a visual click succeeds.
+    /// A miss may indicate the panel moved. Discard all dependent positions.
     pub(super) fn invalidate(&mut self) {
-        if let Some(layout) = self.selected.and_then(Hint::layout) {
-            self.centers.remove(&layout);
-        }
+        self.centers.clear();
+        self.anchor = None;
     }
 }
 
@@ -372,20 +414,87 @@ mod tests {
         assert!(live.selected.is_none());
     }
 
+    #[tokio::test]
+    async fn accepts_late_selection_without_waiting_the_entire_window() {
+        let (tx, rx) = mpsc::channel(2);
+        let mut live = Live {
+            events: Some(rx),
+            ..Live::default()
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            if let Some(event) = Hint::parse("item 50 44 11175 6818") {
+                let _ = tx.send(event).await;
+            }
+        });
+        live.select(1, 10).await;
+        assert_eq!(live.selected.map(|h| h.average), Some(6818));
+        assert!(live.stats.wait_ms < 250);
+    }
+
     #[test]
-    fn predicts_only_measured_formats_and_invalidates_misses() {
+    fn predicts_each_laptop_and_desktop_price_from_every_anchor() {
+        let prices = [18, 730, 9499, 27_579, 586_789, 1_796_187];
+        for (width, y, centers, amounts) in [
+            (
+                99,
+                253,
+                [369, 379, 393, 400, 410, 423],
+                [16, 27, 41, 48, 58, 71],
+            ),
+            (
+                70,
+                345,
+                [531, 538, 548, 553, 560, 569],
+                [11, 19, 29, 34, 41, 50],
+            ),
+        ] {
+            for (i, &average) in prices.iter().enumerate() {
+                let mut live = Live::default();
+                let hint = |value| Hint::parse(&format!("item 1 44 15 {value}"));
+                live.selected = hint(average);
+                live.learn((centers[i], y), Some((width, amounts[i])));
+                for (&price, &x) in prices.iter().zip(&centers) {
+                    live.selected = hint(price);
+                    assert!(
+                        live.predict()
+                            .is_some_and(|(px, py)| px.abs_diff(x) <= 2 && py == y)
+                    );
+                }
+                live.invalidate();
+                assert_eq!(live.predict(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_stale_four_digit_row_for_three_digit_reply() {
+        let mut live = Live {
+            selected: Hint::parse("item 1 44 26680 730"),
+            ..Live::default()
+        };
+        assert!(!live.agrees(Some((99, 41))));
+        live.learn((393, 255), Some((99, 41)));
+        assert_eq!(live.predict(), None);
+        live.learn((379, 255), Some((99, 27)));
+        live.selected = Hint::parse("item 2 44 15 300000000");
+        assert_eq!(live.predict(), Some((442, 255)));
+    }
+
+    #[test]
+    fn without_label_width_only_predicts_measured_formats() {
         let mut live = Live {
             selected: Hint::parse("item 10 44 15 300000000"),
             ..Live::default()
         };
-        live.learn((320, 100));
+        live.learn((320, 100), None);
         live.selected = Hint::parse("item 11 44 16 987654321");
         assert_eq!(live.predict(), Some((320, 100)));
         assert_eq!(live.centers.get(&(9, 2)).map(|c| c.source.item), Some(15));
         assert_eq!(live.response_age(34), Some(23));
         live.invalidate();
         assert_eq!(live.predict(), None);
-        live.learn((325, 100));
+        live.learn((325, 100), None);
         for line in ["item 12 44 17 987151", "item 13 44 18 0", "invalid"] {
             live.selected = Hint::parse(line);
             assert_eq!(live.predict(), None);

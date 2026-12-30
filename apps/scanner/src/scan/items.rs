@@ -242,6 +242,54 @@ pub(crate) struct PriceRow {
 }
 
 impl PriceRow {
+    /// Measure the fixed label and variable amount on an existing visual frame.
+    /// Use the symbol size to separate words without assuming a display scale.
+    pub(crate) fn text_widths(
+        &self,
+        image: &Screenshot,
+        panel: &super::hdv::CachedPanel,
+    ) -> Option<(u32, u32)> {
+        let detail = detail_region(image, panel.region, panel.results, panel.title).ok()?;
+        self.measure(image, detail, panel.title.bottom - panel.title.top)
+    }
+
+    /// Find the isolated colon between "Prix moyen" and the first price digit.
+    fn measure(&self, image: &Screenshot, detail: Rect, unit: u32) -> Option<(u32, u32)> {
+        let kama = self.kama(image, detail, unit)?;
+        let radius = kama.width.div_ceil(2);
+        let top = self.center_y.saturating_sub(radius).max(detail.top);
+        let bottom = (self.center_y + radius + 1).min(detail.bottom);
+        let end = kama.x.saturating_sub(kama.width / 2);
+        let mut words: Vec<(u32, u32)> = Vec::new();
+        for x in self.label.left..end {
+            if !(top..bottom).any(|y| chart_ink(image.pixel(x, y))) {
+                continue;
+            }
+            if let Some((_, right)) = words.last_mut()
+                && x - *right <= (kama.width * 2).div_ceil(5)
+            {
+                *right = x + 1;
+            } else {
+                words.push((x, x + 1));
+            }
+        }
+        let last = words.last()?.1;
+        let start = words.first()?.0;
+        for group in words.windows(3).rev() {
+            let &[(middle, _), (colon, right), (amount, _)] = group else {
+                continue;
+            };
+            let label = amount - start;
+            if right - colon <= kama.width.div_ceil(4)
+                && (6 * kama.width..=10 * kama.width).contains(&label)
+                && (3 * kama.width..=5 * kama.width).contains(&(colon - middle))
+            {
+                return Some((label, last - amount));
+            }
+        }
+        None
+    }
+
     /// Force OCR on the next capture without discarding the calibrated position.
     pub(crate) fn retry(&mut self) {
         self.previous.clear();
@@ -366,9 +414,12 @@ fn visual_price_row(
     let mut found = None;
     let mut start = None;
     let mut right = 0;
+    // Ignore scenery above the window and in the gap beside the sidebar.
+    let gold_end = detail.right.saturating_sub(2 * unit);
+    let gold_start = detail.left + (detail.right - detail.left) / 4;
     for y in detail.top..=detail.bottom {
         if y < detail.bottom
-            && let Some(x) = (detail.left..detail.right)
+            && let Some(x) = (gold_start..gold_end)
                 .rev()
                 .find(|&x| gold_pixel(image.pixel(x, y)))
         {
@@ -382,6 +433,9 @@ fn visual_price_row(
             continue;
         }
         let center_y = u32::midpoint(top, y);
+        if top == detail.top || center_y < detail.top + unit {
+            continue;
+        }
         let mut left = edge.saturating_sub(unit);
         // Follow the text across thousands separators, stopping at the gap
         // between the price label and the item artwork.
@@ -471,7 +525,8 @@ impl PriceRow {
     /// Reject scattered gold or multiple symbols instead of guessing which one to follow.
     fn kama(&self, image: &Screenshot, detail: Rect, unit: u32) -> Option<Kama> {
         let start = self.label.right.max(detail.left);
-        let end = detail.right;
+        // Leave space for the graph to the right of the currency.
+        let end = detail.right.saturating_sub(2 * unit);
         let mut left = end;
         let mut right = start;
         let mut count = 0;
@@ -1102,6 +1157,48 @@ mod tests {
             [32; 3]
         });
         (frame, center)
+    }
+
+    #[test]
+    fn measures_price_words_and_ignores_gold_in_the_gutter() -> Result<()> {
+        let detail = Rect {
+            left: 0,
+            top: 0,
+            right: 240,
+            bottom: 60,
+        };
+        let image = Screenshot::fixture(240, 60, |x, y| {
+            if (16..25).contains(&y) {
+                if (127..136).contains(&x) || x >= 227 {
+                    return [240, 190, 15];
+                }
+                // A split first word, second word, colon and amount.
+                if (40..50).contains(&x)
+                    || (55..59).contains(&x)
+                    || (64..99).contains(&x)
+                    || x == 104
+                    || (110..121).contains(&x)
+                {
+                    return [220; 3];
+                }
+            }
+            [32; 3]
+        });
+        let label = Rect {
+            left: 40,
+            top: 16,
+            right: 68,
+            bottom: 25,
+        };
+        let row = PriceRow {
+            label,
+            pixels: image.grayscale_crop(label)?,
+            previous: Vec::new(),
+            graph: None,
+            center_y: 20,
+        };
+        assert_eq!(row.measure(&image, detail, 14), Some((70, 11)));
+        Ok(())
     }
 
     #[tokio::test]

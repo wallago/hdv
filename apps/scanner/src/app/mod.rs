@@ -382,6 +382,7 @@ async fn visit_item(
         }
         state.live.stats.misses += 1;
         state.live.invalidate();
+        state.price_row = None;
         tracing::debug!(item=%item.name, ?point,"HDV chart prediction missed");
     }
     let mut detail_seen = false;
@@ -417,6 +418,14 @@ async fn visit_item(
                 continue;
             }
         };
+        let widths = state
+            .price_row
+            .as_ref()
+            .and_then(|row| row.text_widths(&current, panel));
+        if attempt == 0 && !state.live.agrees(widths) {
+            tracing::debug!(?widths, "HDV chart price width mismatch, retrying");
+            continue;
+        }
         if open_chart(
             interface,
             panel,
@@ -432,7 +441,7 @@ async fn visit_item(
                 let (dx, dy) = correction(previous, point);
                 tracing::debug!(item=%item.name, predicted=?previous, recovered=?point, dx, dy, "HDV chart recovered");
             }
-            state.live.learn(point);
+            state.live.learn(point, widths);
             return Ok(true);
         }
         if attempt == 0 {
