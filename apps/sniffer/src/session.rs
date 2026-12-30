@@ -119,9 +119,7 @@ async fn collect(
                     reader,
                 )))
                 .env("HDV_HINTS", "1");
-            tracing::info!(
-                "Open or reopen the HDV during the focus countdown to capture average prices"
-            );
+            tracing::info!("Using live or cached averages when available");
         }
         Err(error) => tracing::warn!(%error, "No live hints, using visual scanning"),
     }
@@ -134,7 +132,7 @@ async fn collect(
             .await?
             .map_err(|_| Error::Config("Capture did not start".into()))?;
         if std::env::var_os("HDV_PANEL").is_some() {
-            eprintln!("@hdv averages Open or reopen HDV during countdown");
+            eprintln!("@hdv averages Waiting for an item match");
         }
         let status = scanner.status().await?;
         if std::env::var_os("HDV_PANEL").is_some() {

@@ -10,6 +10,7 @@
 //! 3. [`proto`] decodes each frame as protobuf, without a schema, so we can
 //!    see its type names and numbers.
 
+mod cache;
 mod hdv;
 mod packet;
 pub(crate) mod proto;
@@ -123,10 +124,14 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
         cap.filter(&filter, true)?;
         pump(&mut cap, &mut sniffer, stop)?;
     } else {
+        sniffer.live = true;
+        sniffer.cached = cache::Snapshot::load();
         let interface = &options.config.interface;
         tracing::info!("Listening on {interface} ({filter}); browse the HDV in game");
         let mut cap = Capture::from_device(interface.as_str())?
             .promisc(false)
+            .buffer_size(16 * 1024 * 1024)
+            .snaplen(262_144)
             .immediate_mode(true)
             .open()?
             .setnonblock()?;
@@ -135,6 +140,11 @@ fn capture(options: &Options, stop: &AtomicBool) -> Result<()> {
             let _ = ready.send(());
         }
         pump(&mut cap, &mut sniffer, stop)?;
+        if let Ok(stats) = cap.stats()
+            && stats.dropped > 0
+        {
+            tracing::warn!(dropped = stats.dropped, "Capture dropped packets");
+        }
     }
     sniffer.summary();
     Ok(())
@@ -241,6 +251,10 @@ struct Sniffer {
     hints: Option<Arc<std::os::unix::net::UnixDatagram>>,
     /// Latest average table per server-to-client connection.
     prices_by_flow: HashMap<(Endpoint, Endpoint), HashMap<u64, u64>>,
+    /// Disk writes are disabled for offline replay and unit tests.
+    live: bool,
+    /// Last session's prices for chart hints only.
+    cached: Option<cache::Snapshot>,
     /// The last average table sent, not to send the same one twice.
     last_averages: Vec<(u64, u64)>,
     /// Running counters.
@@ -260,6 +274,8 @@ impl Sniffer {
             now: 0,
             hints: None,
             prices_by_flow: HashMap::new(),
+            live: false,
+            cached: None,
             last_averages: Vec::new(),
             renames: std::collections::HashSet::new(),
             streams: HashMap::new(),
@@ -307,12 +323,12 @@ impl Sniffer {
         let Some(stream) = self.streams.get_mut(key) else {
             return;
         };
-        match stream.push(segment.seq, segment.payload) {
+        match stream.push(segment.seq, segment.payload, self.now) {
             Push::Gap => {
                 self.stats.resyncs += 1;
                 tracing::debug!("{}: missed packets, resyncing", direction.arrow());
             }
-            Push::Duplicate => return,
+            Push::Duplicate | Push::Buffered => return,
             Push::InOrder => {}
         }
         let mut frames = Vec::new();
@@ -441,13 +457,8 @@ impl Sniffer {
                 }));
             }
         }
-        for found in hdv::averages(fields, &self.averages_message) {
-            self.renamed(&found.name, Watched::Averages);
-            if direction == Direction::ToClient && self.hints.is_some() {
-                self.prices_by_flow
-                    .insert(*key, found.items.iter().copied().collect());
-            }
-            self.averages(&found.items);
+        if direction == Direction::ToClient {
+            self.server_averages(key, fields);
         }
 
         for needle in &self.find {
@@ -463,6 +474,25 @@ impl Sniffer {
         }
     }
 
+    /// Update live hints and persist only newly observed server data.
+    fn server_averages(&mut self, key: &(Endpoint, Endpoint), fields: &[proto::Field]) {
+        for found in hdv::averages(fields, &self.averages_message) {
+            if !found.name.is_empty() {
+                self.renamed(&found.name, Watched::Averages);
+            }
+            if self.live
+                && let Some(snapshot) = cache::Snapshot::save(key.0, self.now, &found.items)
+            {
+                self.cached = Some(snapshot);
+            }
+            if self.hints.is_some() {
+                self.prices_by_flow
+                    .insert(*key, found.items.iter().copied().collect());
+            }
+            self.averages(&found.items);
+        }
+    }
+
     /// Associate a single-item reply with its own connection's average table.
     fn selection(&self, key: &(Endpoint, Endpoint), items: &[hdv::ItemPrices]) {
         // A list is not an acknowledgement of one clicked item.
@@ -473,8 +503,10 @@ impl Sniffer {
         let price = self
             .prices_by_flow
             .get(key)
-            .and_then(|prices| prices.get(&id))
-            .copied()
+            .map_or_else(
+                || self.cached.as_ref()?.lookup(key.0, self.now, id),
+                |prices| prices.get(&id).copied(),
+            )
             .unwrap_or(0);
         self.hint("item", key.1.port, id, price);
     }
@@ -521,9 +553,6 @@ impl Sniffer {
     fn averages(&mut self, averages: &[(u64, u64)]) {
         self.stats.averages = averages.len();
         if self.last_averages != averages {
-            if std::env::var_os("HDV_PANEL").is_some() {
-                eprintln!("@hdv averages {} prices cached", averages.len());
-            }
             self.last_averages = averages.to_vec();
             self.record(Record::Averages(Averages {
                 at: self.now,

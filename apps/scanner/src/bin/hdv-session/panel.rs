@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io::{self, Write},
     process::{Command, ExitCode, Stdio},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -67,6 +67,10 @@ impl Panel {
             format!("Page      {} {row}/{total} visible rows", bar(row, total)),
             format!("Scan      {}", value("scan")),
             format!("Sniffer   {}", value("link")),
+            format!(
+                "Cache     {}",
+                cache_status(value("cache"), SystemTime::now())
+            ),
             format!("Averages  {}", value("averages")),
             format!("Charts    {}", value("charts")),
             format!("OCR       {}", value("ocr")),
@@ -95,6 +99,23 @@ impl Panel {
         }
         frame
     }
+}
+
+/// Render the age from the original capture timestamp on every redraw.
+fn cache_status(value: &str, now: SystemTime) -> String {
+    let Some((at, label)) = value
+        .split_once(' ')
+        .and_then(|(at, label)| Some((at.parse::<u128>().ok()?, label)))
+    else {
+        return value.to_owned();
+    };
+    let minutes = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .saturating_sub(at)
+        / 60_000;
+    format!("{label} · {}h {:02}m old", minutes / 60, minutes % 60)
 }
 
 /// Fraction of already journaled waves accepted by Supabase.
@@ -200,6 +221,14 @@ mod tests {
         let mut p = Panel::default();
         p.consume("@hdv item Old");
         p.consume("@hdv item Foulard du Sparo");
+        p.consume("@hdv cache 1000 5000 prices · loaded");
+        assert_eq!(
+            cache_status(
+                "1000 5000 prices · loaded",
+                SystemTime::UNIX_EPOCH + Duration::from_secs(3721)
+            ),
+            "5000 prices · loaded · 1h 02m old"
+        );
         p.consume("@hdv saved 4");
         p.consume("@hdv uploaded 2");
         p.consume("Dofus lost focus");
@@ -208,7 +237,8 @@ mod tests {
         assert!(!frame.contains("Old"));
         assert!(frame.contains("████████········") && frame.contains("2/4 waves"));
         assert!(frame.contains("Dofus lost focus"));
-        assert_eq!(frame.lines().count(), 11);
+        assert!(frame.contains("Cache     5000 prices · loaded"));
+        assert_eq!(frame.lines().count(), 12);
         assert_eq!(bar(0, 0), "[················]");
     }
 }

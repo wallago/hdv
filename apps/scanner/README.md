@@ -14,9 +14,9 @@ inside the sidebar.
 ## Usage
 
 For a standalone scan, open the HDV results and run `hdv-scan --scan-item`.
-For live price prediction, start `hdv-session`, press Enter and switch to
-Dofus. Open or reopen the HDV during the five-second countdown so the
-sniffer can receive the average price table. Keep the results visible.
+To warm the price cache, run `hdv-sniffer -v` as your regular user **before
+logging into Dofus**. Wait for `Average cache saved`, then press Ctrl+C.
+Open the HDV, run `hdv-session`, press Enter and keep the results visible.
 The scanner reads the focused window and output, then checks focus before
 input. Optional `--window-id` and `--output` filters only restrict selection.
 
@@ -71,7 +71,12 @@ The text summary lists discovered categories and the stop reason. Use
 ### Chart prediction
 
 During a session the sniffer sends item and history responses through a
-private Unix socket. It looks up each average on the same connection.
+private Unix socket. It prefers the live table on the same connection.
+Without one, it uses the last login table in
+`$XDG_CACHE_HOME/hdv/averages-v1.json` (normally under `~/.cache`) for
+up to 24 hours on the same server IP and port. A shared endpoint may
+serve multiple worlds. Cached values guide clicks only and are never
+uploaded or exported. Offline replay leaves the cache untouched.
 The scanner ignores responses captured before the click and rejects
 conflicting item IDs. A matching response leaves up to 20 ms for rendering
 within the configured refresh window. Missing events use the usual wait.
@@ -99,8 +104,9 @@ bar estimates the total number of items on the market.
 The scanner displays **Connected** only after receiving the socket greeting
 or a matching response. Matched item and history counts show actual replies
 within the refresh window. A connection can work with zero average prices.
-In that case targeting stays visual. To capture the table, open the HDV
-after starting the session.
+In that case targeting stays visual. **Cache** shows the table size and age.
+**Averages** reports actual item matches. Reopening the HDV alone may
+not resend the login table.
 
 Use `hdv-session --plain` for compact scrolling logs or `hdv-session --debug`
 for page lists, prices, sales, click coordinates and individual uploads.
