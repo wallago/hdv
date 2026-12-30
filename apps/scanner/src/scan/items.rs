@@ -333,9 +333,6 @@ fn fill_missing_rows(
     // Between the letters, most of the band still has the card's background.
     let card_at = |top: u32| {
         let bottom = top + height;
-        if top <= region.top || bottom >= region.bottom {
-            return None;
-        }
         let covered = (top..bottom).filter(|&y| is_card(y)).count();
         (covered * 2 > height as usize).then_some(Rect {
             top,
@@ -349,13 +346,8 @@ fn fill_missing_rows(
         let steps = (distance + pitch / 2) / pitch;
         found.extend((1..steps).filter_map(|step| card_at(pair[0].top + distance * step / steps)));
     }
-    if let Some(first) = rows.first() {
-        let above = (1..).map_while(|step| first.top.checked_sub(step * pitch));
-        found.extend(above.map_while(card_at));
-    }
-    if let Some(last) = rows.last() {
-        found.extend((1..).map_while(|step| card_at(last.top + step * pitch)));
-    }
+    // Cards past the first and last ones are left alone: the pane cuts them, so
+    // their name would be misread. The next page shows them whole.
     rows.extend(found);
     rows.sort_unstable_by_key(|row| row.top);
 }
@@ -1324,7 +1316,7 @@ mod tests {
         };
         let (image, cards) = list("ABCDE", 6);
         assert_eq!(card_rows(&image, region, 14), cards);
-        for long in 0..5 {
+        for long in 1..4 {
             // Letters over the probe columns on two lines of one card.
             let card = cards[long];
             let covered = Screenshot::fixture(200, 260, |x, y| {
@@ -1337,9 +1329,9 @@ mod tests {
             });
             assert_eq!(card_rows(&covered, region, 14), cards);
         }
-        // The empty space after a short list is not a card.
-        let (image, cards) = list("ABC", 6);
-        assert_eq!(card_rows(&image, region, 14), cards);
+        // The pane cuts the first card, which must not be guessed back.
+        let cut = Rect { top: 9, ..region };
+        assert_eq!(card_rows(&image, cut, 14), cards[1..]);
     }
 
     #[test]
