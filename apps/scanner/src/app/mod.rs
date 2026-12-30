@@ -314,25 +314,32 @@ async fn visit_item(
         let button =
             scan::items::chart_button(&current, panel, price_row, &args.ocr_tool, &args.language)
                 .await?;
-        let scan::items::ChartButton::Confirmed(point) = button else {
-            continue;
-        };
-        detail_seen = true;
-        let Some(point) = point else {
-            continue;
-        };
-        if !scan::items::chart_stable(
-            &current,
-            point,
-            &args.capture_tool,
-            interface.output,
-            chart_output,
-        )
-        .await?
-        {
-            tracing::debug!(item = %item.name, "Chart icon changed before click");
-            continue;
+        if !matches!(button, scan::items::ChartButton::Unconfirmed) {
+            detail_seen = true;
         }
+        let point = match button {
+            scan::items::ChartButton::Unconfirmed => continue,
+            scan::items::ChartButton::Anchored(None) => return Ok(true),
+            scan::items::ChartButton::Anchored(Some(point)) => point,
+            scan::items::ChartButton::Confirmed(candidate) => {
+                let Some(point) = candidate else {
+                    continue;
+                };
+                if !scan::items::chart_stable(
+                    &current,
+                    point,
+                    &args.capture_tool,
+                    interface.output,
+                    chart_output,
+                )
+                .await?
+                {
+                    tracing::debug!(item = %item.name, "Chart icon changed before click");
+                    continue;
+                }
+                point
+            }
+        };
         item.chart_button = Some(point);
         if visit_item_chart(
             interface,
