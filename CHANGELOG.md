@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.13 - 2026-12-30
+
+### 🐛 Bug Fixes
+
+- *(sniffer)* Repair the build and the format and lint checks  by @wallago in [#72](https://github.com/wallago/hdv/pull/72)
+
+
+**Full Changelog**: https://github.com/wallago/hdv/compare/v0.1.12...v0.1.13
+
 ## 0.1.12 - 2026-12-29
 
 ### 🚀 Features
