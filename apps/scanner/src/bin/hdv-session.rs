@@ -1,9 +1,12 @@
 //! Launch the scan in a dedicated Zellij tab or session.
 
+#[path = "hdv-session/panel.rs"]
+mod panel;
+
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -17,6 +20,9 @@ struct Args {
     /// Output containing Dofus. Auto follows its Niri workspace.
     #[arg(default_value="auto",value_parser=connector)]
     output: String,
+    /// Select how the session is displayed.
+    #[command(flatten)]
+    display: DisplayOptions,
     /// Start immediately in this terminal without creating or attaching to Zellij.
     #[arg(long)]
     direct: bool,
@@ -32,6 +38,17 @@ struct Args {
     /// Optionally require a specific window when switching manually.
     #[arg(long)]
     window_id: Option<u64>,
+}
+
+/// Mutually exclusive alternatives to the default terminal panel.
+#[derive(clap::Args, Debug)]
+struct DisplayOptions {
+    /// Print detailed scanner and sniffer logs instead of the live panel.
+    #[arg(long, conflicts_with = "plain")]
+    debug: bool,
+    /// Use compact scrolling logs instead of terminal redraws.
+    #[arg(long)]
+    plain: bool,
 }
 
 /// Limit connector names to safe layout and filename characters.
@@ -89,6 +106,12 @@ impl Args {
         if self.no_top {
             name.push_str("-no-top");
         }
+        if self.display.debug {
+            name.push_str("-debug");
+        }
+        if self.display.plain {
+            name.push_str("-plain");
+        }
         name
     }
 
@@ -120,10 +143,14 @@ impl Args {
         let paths = env::join_paths(std::iter::once(dir.to_owned()).chain(env::split_paths(&path)))
             .map_err(io::Error::other)?;
         let mut cmd = Command::new(self.sniffer_path()?);
-        eprintln!("HDV scanner: {}", scanner.display());
-        cmd.env("PATH", paths)
-            .env("HDV_SESSION", "1")
-            .args(["--scan-output", &self.output, "-v"]);
+        if self.display.debug {
+            eprintln!("HDV scanner: {}", scanner.display());
+        }
+        cmd.env("PATH", paths).env("HDV_SESSION", "1").args([
+            "--scan-output",
+            &self.output,
+            if self.display.debug { "-vv" } else { "-v" },
+        ]);
         if let Some(id) = self.window_id {
             cmd.args(["--window-id", &id.to_string()]);
         }
@@ -141,11 +168,21 @@ impl Args {
             .map_or_else(String::new, |id| format!(r#" "--window-id" "{id}""#));
         let resume = if self.resume { r#" "--resume""# } else { "" };
         let no_top = if self.no_top { r#" "--no-top""# } else { "" };
+        let debug = if self.display.debug {
+            r#" "--debug""#
+        } else {
+            ""
+        };
+        let plain = if self.display.plain {
+            r#" "--plain""#
+        } else {
+            ""
+        };
         let output = &self.output;
         format!(
             r#"layout {{
     pane name="HDV · Enter then switch to Dofus in 5s ({output})" command={launcher:?} start_suspended=true focus=true {{
-        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}{no_top}
+        args "--direct" "--sniffer" {sniffer:?} "{output}"{window}{resume}{no_top}{debug}{plain}
     }}
 }}
 "#
@@ -196,7 +233,19 @@ impl Args {
 
 /// Pass terminal control to Zellij.
 fn main() -> io::Result<ExitCode> {
-    let mut command = Args::parse().launch()?;
+    let args = Args::parse();
+    let mut command = args.launch()?;
+    if args.direct
+        && !args.display.debug
+        && !args.display.plain
+        && io::stderr().is_terminal()
+        && env::var("TERM").as_deref() != Ok("dumb")
+    {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(panel::run(command));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -213,6 +262,16 @@ fn main() -> io::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn log_modes_survive_zellij() -> Result<(), clap::Error> {
+        for mode in ["--debug", "--plain"] {
+            let args = Args::try_parse_from(["hdv-session", mode])?;
+            assert!(args.layout("launcher", "sniffer").contains(mode));
+            assert_ne!(args.session(), "hdv");
+        }
+        Ok(())
+    }
+
     #[test]
     fn laptop_uses_auto_and_waits_for_enter() -> Result<(), clap::Error> {
         let args = Args::try_parse_from(["hdv-session"])?;

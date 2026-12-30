@@ -89,10 +89,23 @@ back to price OCR. The chart header and close control still receive visual
 checks, even when a matching history response arrives. Page OCR preserves
 item names and resume keys.
 
-At the end, `Scan timing` reports item-loop duration, OCR calls and time,
-selection and history replies, available averages, predictions, misses,
-item captures and time spent in the response windows. If `averages` is
-zero, check whether the HDV was opened after capture started.
+### Session display
+
+`hdv-session` redraws a fixed panel four times per second in an interactive
+terminal. The page bar shows the current row on the visible page. The
+Supabase bar shows accepted waves out of the waves saved so far. Neither
+bar estimates the total number of items on the market.
+
+The scanner displays **Connected** only after receiving the socket greeting
+or a matching response. Matched item and history counts show actual replies
+within the refresh window. A connection can work with zero average prices.
+In that case targeting stays visual. To capture the table, open the HDV
+after starting the session.
+
+Use `hdv-session --plain` for compact scrolling logs or `hdv-session --debug`
+for page lists, prices, sales, click coordinates and individual uploads.
+Both flags work with `--resume`. Redirected session output uses plain logs.
+The last scan counters remain available on a focus error.
 
 The item scan visits fully visible cards and skips items already visited.
 It checks for movement after scrolling to detect the end. When a chart

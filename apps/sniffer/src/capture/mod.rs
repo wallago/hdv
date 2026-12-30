@@ -388,7 +388,7 @@ impl Sniffer {
             }
             for item in found.items {
                 self.stats.prices += 1;
-                tracing::info!("HDV {item}");
+                tracing::debug!("HDV {item}");
                 self.record(Record::Lot(Lot {
                     at: self.now,
                     item: item.item,
@@ -407,7 +407,7 @@ impl Sniffer {
                 self.hint("history", key.1.port, first.item, 0);
             }
             self.stats.history += found.items.len();
-            tracing::info!(
+            tracing::debug!(
                 "HDV item {} history: {} days, average {} and {} sold on the last one",
                 first.item,
                 found.items.len(),
@@ -426,7 +426,7 @@ impl Sniffer {
         for found in hdv::hourly(fields) {
             let sold: u64 = found.items.iter().map(|hour| hour.sold).sum();
             if let Some(first) = found.items.first() {
-                tracing::info!(
+                tracing::debug!(
                     "HDV item {} sales: {sold} sold over the last {} hours with sales",
                     first.item,
                     found.items.len()
@@ -521,6 +521,9 @@ impl Sniffer {
     fn averages(&mut self, averages: &[(u64, u64)]) {
         self.stats.averages = averages.len();
         if self.last_averages != averages {
+            if std::env::var_os("HDV_PANEL").is_some() {
+                eprintln!("@hdv averages {} prices cached", averages.len());
+            }
             self.last_averages = averages.to_vec();
             self.record(Record::Averages(Averages {
                 at: self.now,
@@ -528,7 +531,7 @@ impl Sniffer {
             }));
         }
         let Some(path) = &self.averages_csv else {
-            tracing::warn!(
+            tracing::info!(
                 "HDV average prices for {} items (save them with --averages <FILE>)",
                 averages.len()
             );
@@ -560,10 +563,10 @@ impl Sniffer {
             averages,
             history,
         } = self.stats;
-        tracing::info!(
+        tracing::debug!(
             "{packets} data packets, {frames} frames, {decoded} decoded as protobuf, {resyncs} resyncs"
         );
-        tracing::info!(
+        tracing::debug!(
             "{prices} HDV item prices read, {history} days of price history, {averages} average prices"
         );
         if prices == 0 {

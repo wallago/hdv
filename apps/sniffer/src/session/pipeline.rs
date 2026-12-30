@@ -131,7 +131,7 @@ pub(super) async fn run(
         astrub.failed,
         astrub.skipped
     );
-    eprintln!("Wave journal: {}", journal_path.display());
+    tracing::debug!(path = %journal_path.display(), "Wave journal");
     let status = outcome?;
     if !status.success() {
         return Err(Error::Scan(format!(
@@ -180,6 +180,9 @@ fn journal_waves(
             writeln!(file)?;
             file.sync_data()?;
             waves += 1;
+            if std::env::var_os("HDV_PANEL").is_some() {
+                eprintln!("@hdv saved {waves}");
+            }
             // Keep journaling even if a network worker unexpectedly stops.
             let _ = outgoing.send(wave);
         }
@@ -205,7 +208,10 @@ fn database_waves(
         match client.send(&wave) {
             Ok(()) => {
                 result.accepted += 1;
-                tracing::info!(
+                if std::env::var_os("HDV_PANEL").is_some() {
+                    eprintln!("@hdv uploaded {}", result.accepted);
+                }
+                tracing::debug!(
                     wave = result.accepted + result.failed,
                     items = wave.lots.len(),
                     "Supabase accepted wave"
@@ -243,6 +249,14 @@ fn astrub_waves(client: &Client, incoming: Receiver<Batch>, device: Option<&str>
                     report.consecutive += 1;
                     tracing::warn!(%error, item, "Astrub item unverified");
                 }
+            }
+            if std::env::var_os("HDV_PANEL").is_some() {
+                eprintln!(
+                    "@hdv astrub {} checked   {} verified   {} failed",
+                    report.checked.len(),
+                    report.totals.verified,
+                    report.failed
+                );
             }
         }
     }

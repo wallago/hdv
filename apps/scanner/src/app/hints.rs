@@ -109,7 +109,12 @@ impl Live {
             let (tx, rx) = mpsc::channel(64);
             std::thread::spawn(move || {
                 for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                    if let Some(hint) = Hint::parse(&line) {
+                    if line == "ready" {
+                        tracing::info!("Scanner received the sniffer greeting");
+                        if std::env::var_os("HDV_PANEL").is_some() {
+                            eprintln!("@hdv link Connected · awaiting item data");
+                        }
+                    } else if let Some(hint) = Hint::parse(&line) {
                         let _ = tx.try_send(hint);
                     }
                 }
@@ -159,6 +164,15 @@ impl Live {
         if let Some(event) = self.selected {
             self.stats.selections += 1;
             self.stats.averages += usize::from(event.average != 0);
+            if self.stats.selections == 1 {
+                tracing::info!(item = event.item, "First item matched to sniffer data");
+                if event.average == 0 {
+                    tracing::info!("Average unavailable for this item. Using visual targeting");
+                }
+            }
+            if self.stats.averages == 1 && event.average != 0 {
+                tracing::info!("Average received. Learning chart positions");
+            }
             tracing::debug!(?event, "Fresh item response");
         }
     }
@@ -172,6 +186,41 @@ impl Live {
         } else {
             tokio::time::sleep(Duration::from_millis(budget)).await;
             self.stats.wait_ms += u128::from(budget);
+        }
+    }
+
+    /// Distinguish IPC delivery from average availability and prediction success.
+    pub(super) fn report(&self, finished: bool) {
+        let s = &self.stats;
+        if std::env::var_os("HDV_PANEL").is_some() {
+            if s.selections > 0 {
+                eprintln!(
+                    "@hdv link Connected · {} items · {} histories matched",
+                    s.selections, s.histories
+                );
+                if s.averages == 0 {
+                    eprintln!("@hdv averages No matching averages · visual mode");
+                } else {
+                    eprintln!("@hdv averages {} matched · prediction enabled", s.averages);
+                }
+            } else if finished || s.captures >= 3 {
+                eprintln!("@hdv link No matching items · visual mode");
+            }
+            eprintln!(
+                "@hdv charts {} predicted · {} misses · {} captures",
+                s.predicted, s.misses, s.captures
+            );
+        } else if finished {
+            tracing::info!(
+                "Sniffer matched {} items, {} histories and {} averages. Chart predictions {} with {} misses. Item captures {}",
+                s.selections,
+                s.histories,
+                s.averages,
+                s.predicted,
+                s.misses,
+                s.captures
+            );
+            tracing::debug!(?s, "Response timing");
         }
     }
 

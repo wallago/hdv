@@ -81,7 +81,12 @@ fn scanner_command(output: &str, window_id: Option<u64>, no_top: bool) -> tokio:
     if let Some(id) = window_id {
         scanner.arg("--window-id").arg(id.to_string());
     }
-    scanner.args(["--output", output, "--scan-item", "-v"]);
+    scanner.args(["--output", output, "--scan-item"]);
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        scanner.arg("-vv");
+    } else if std::env::var_os("HDV_PANEL").is_none() {
+        scanner.arg("-v");
+    }
     if !no_top {
         scanner.arg("--top");
     }
@@ -105,6 +110,9 @@ async fn collect(
         Ok((writer, reader))
     }) {
         Ok((writer, reader)) => {
+            if let Err(error) = writer.send(b"ready\n") {
+                tracing::warn!(%error, "Could not send session greeting");
+            }
             options.hints = Some(Arc::new(writer));
             scanner
                 .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
@@ -125,7 +133,13 @@ async fn collect(
         tokio::task::spawn_blocking(move || listening.recv())
             .await?
             .map_err(|_| Error::Config("Capture did not start".into()))?;
+        if std::env::var_os("HDV_PANEL").is_some() {
+            eprintln!("@hdv averages Open or reopen HDV during countdown");
+        }
         let status = scanner.status().await?;
+        if std::env::var_os("HDV_PANEL").is_some() {
+            eprintln!("@hdv draining yes");
+        }
         // Let the final response reach the capture loop before closing its channel.
         tokio::time::sleep(Duration::from_millis(500)).await;
         Ok::<_, Error>(status)
