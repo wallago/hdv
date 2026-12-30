@@ -125,13 +125,6 @@ fn timestamp() -> u32 {
 
 /// Move to a target and left-click after the requested delay.
 pub(crate) fn click(game: &Game, target: Target, settle_ms: u64, hold_ms: u64) -> Result<()> {
-    position(game, target)?;
-    thread::sleep(Duration::from_millis(settle_ms));
-    press(game, target, hold_ms)
-}
-
-/// Position the pointer without pressing so the caller can validate the hovered target.
-pub(crate) fn position(game: &Game, target: Target) -> Result<()> {
     move_pointer(game, target, Action::Move)?;
     if let Some(number) = game.x_display {
         check_geometry(&x_query(number, &["getdisplaygeometry"])?, target.pixels)?;
@@ -139,11 +132,7 @@ pub(crate) fn position(game: &Game, target: Target) -> Result<()> {
         let (x, y) = target.point;
         x_query(number, &["mousemove", &x.to_string(), &y.to_string()])?;
     }
-    Ok(())
-}
-
-/// Check the pointer and game focus again immediately before pressing.
-pub(crate) fn press(game: &Game, target: Target, hold_ms: u64) -> Result<()> {
+    thread::sleep(Duration::from_millis(settle_ms));
     if let Some(number) = game.x_display {
         let position = x_query(number, &["getmouselocation", "--shell"])?;
         if cursor_position(&position) != Some(target.point) {
