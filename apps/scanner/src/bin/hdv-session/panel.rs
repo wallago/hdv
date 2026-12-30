@@ -66,6 +66,7 @@ impl Panel {
             format!("Item      {}", value("item")),
             format!("Page      {} {row}/{total} visible rows", bar(row, total)),
             format!("Scan      {}", value("scan")),
+            format!("Rows      {}", value("rows")),
             format!("Sniffer   {}", value("link")),
             format!(
                 "Cache     {}",
@@ -253,7 +254,7 @@ mod tests {
         assert!(frame.contains("Dofus lost focus"));
         assert!(frame.contains("Cache     5000 prices · loaded"));
         assert!(frame.contains("Lookups   3 cached · 2 live · 1 missing"));
-        assert_eq!(frame.lines().count(), 13);
+        assert_eq!(frame.lines().count(), 14);
         assert_eq!(bar(0, 0), "[················]");
     }
 }

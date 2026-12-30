@@ -25,6 +25,64 @@ pub(crate) struct ItemRow {
     pub chart_button: Option<(u32, u32)>,
     /// Whether the chart was opened and closed.
     pub chart_visited: bool,
+    /// How the name was obtained.
+    #[serde(skip)]
+    pub(crate) reading: Reading,
+    /// Shape of the text, to tell apart items read under the same name.
+    #[serde(skip)]
+    pub(crate) ink: Ink,
+}
+
+/// Where the name of a card comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// Read by OCR on this page.
+    Ocr,
+    /// Recognised by its pixels from the previous page.
+    Reused,
+    /// Visible, but OCR found no name and category.
+    Unreadable,
+}
+
+/// Bright text pixels of a card, one row after another. Unlike raw pixels,
+/// they stay the same when the card is highlighted.
+#[derive(Clone, Debug)]
+pub(crate) struct Ink(Vec<Vec<bool>>);
+
+impl Ink {
+    /// Keep the pixels bright enough to belong to a name.
+    pub(crate) fn new(pixels: &[Vec<u8>]) -> Self {
+        Self(
+            pixels
+                .iter()
+                .map(|row| row.iter().map(|&value| value >= 115).collect())
+                .collect(),
+        )
+    }
+
+    /// Number of text pixels.
+    fn count(&self) -> usize {
+        self.0.iter().flatten().filter(|&&ink| ink).count()
+    }
+
+    /// Whether both cards show the same text, allowing small rendering changes.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        let differences = |upper: &[Vec<bool>], lower: &[Vec<bool>]| {
+            upper
+                .iter()
+                .zip(lower)
+                .flat_map(|(a, b)| a.iter().zip(b))
+                .filter(|(a, b)| a != b)
+                .count()
+        };
+        let allowed = self.count().max(other.count()) / 8;
+        (0..=CARD_SHIFT).any(|shift| {
+            let (Some(a), Some(b)) = (self.0.get(shift..), other.0.get(shift..)) else {
+                return false;
+            };
+            differences(a, &other.0) <= allowed || differences(&self.0, b) <= allowed
+        })
+    }
 }
 
 /// Captures the results column containing item icons and names.
@@ -39,8 +97,16 @@ pub(crate) fn page_pixels(image: &Screenshot, region: Rect) -> Result<Vec<u8>> {
 
 impl ItemRow {
     /// A visible card whose chart has not been looked for yet.
-    fn new(name: String, category: String, bounds: Rect) -> Self {
+    pub(crate) fn new(
+        name: String,
+        category: String,
+        bounds: Rect,
+        reading: Reading,
+        ink: Ink,
+    ) -> Self {
         Self {
+            reading,
+            ink,
             name,
             category,
             bounds,
@@ -112,6 +178,10 @@ pub(crate) struct KnownCards {
     cards: Vec<KnownCard>,
     /// Cards that did not need OCR during this scan.
     pub(crate) reused: usize,
+    /// Cards without a readable name, numbered to keep them apart.
+    unreadable: usize,
+    /// Whether the last page showed a card of the page before it.
+    pub(crate) overlaps: bool,
 }
 
 /// Detects result cards and reads the text of those not seen on the last page.
@@ -137,6 +207,14 @@ pub(crate) async fn recognize(
             (row, pixels, seen)
         })
         .collect();
+    known.overlaps = previous.is_empty()
+        || cards.iter().any(|(_, pixels, seen)| {
+            let ink = Ink::new(pixels);
+            seen.is_some()
+                || previous
+                    .iter()
+                    .any(|card| Ink::new(&card.pixels).same(&ink))
+        });
     let unread: Vec<_> = cards
         .iter()
         .filter(|(_, _, seen)| seen.is_none())
@@ -150,28 +228,40 @@ pub(crate) async fn recognize(
         engine.recognize(&crop).await?.lines
     };
     let mut items = Vec::with_capacity(cards.len());
+    let mut named = false;
     for (row, pixels, seen) in cards {
-        let item = if let Some(card) = seen {
+        let (text, reading) = if let Some(card) = seen {
             known.reused += 1;
-            Some(ItemRow::new(card.name.clone(), card.category.clone(), row))
-        } else if let Some(item) = item_from_lines(&lines, text_region, row) {
-            Some(item)
+            let text = (card.name.clone(), card.category.clone());
+            (Some(text), Reading::Reused)
+        } else if let Some(text) = item_from_lines(&lines, text_region, row) {
+            (Some(text), Reading::Ocr)
         } else {
             let text_region = item_text_region(row);
             let crop = image.grayscale_crop(text_region)?;
             let result = engine.recognize(&crop).await?;
-            item_from_lines(&result.lines, text_region, row)
+            let text = item_from_lines(&result.lines, text_region, row);
+            (text, Reading::Ocr)
         };
-        if let Some(item) = item {
-            known.cards.push(KnownCard {
-                name: item.name.clone(),
-                category: item.category.clone(),
-                pixels,
-            });
-            items.push(item);
-        }
+        named |= text.is_some();
+        // A card that can't be read is still an item: keep it, or it would be
+        // left out of the scan without a trace.
+        let (reading, (name, category)) = if let Some(text) = text {
+            (reading, text)
+        } else {
+            known.unreadable += 1;
+            let name = format!("Unreadable item {}", known.unreadable);
+            (Reading::Unreadable, (name, String::new()))
+        };
+        let ink = Ink::new(&pixels);
+        known.cards.push(KnownCard {
+            name: name.clone(),
+            category: category.clone(),
+            pixels,
+        });
+        items.push(ItemRow::new(name, category, row, reading, ink));
     }
-    if items.is_empty() {
+    if !named {
         return Err(Error::Ocr(
             "no item names matched the visible HDV result cards".to_string(),
         ));
@@ -232,8 +322,8 @@ fn item_text_region(region: Rect) -> Rect {
     }
 }
 
-/// Builds an item from the name lines and the final category line.
-fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> {
+/// Joins the name lines of a card and separates the final category line.
+fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<(String, String)> {
     let text_region = item_text_region(row);
     let name_column = text_region.left..text_region.right;
     let mut text_rows = Vec::new();
@@ -273,7 +363,7 @@ fn item_from_lines(lines: &[OcrLine], crop: Rect, row: Rect) -> Option<ItemRow> 
         .map(|(_, text)| text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    Some(ItemRow::new(name, category, row))
+    Some((name, category))
 }
 
 /// Result of inspecting the item detail panel.
@@ -1075,6 +1165,8 @@ mod tests {
             },
             chart_button: None,
             chart_visited: false,
+            reading: Reading::Ocr,
+            ink: Ink::new(&[]),
         }
     }
 
@@ -1125,7 +1217,7 @@ mod tests {
                     pixels: image.brightness(item_text_region(row)),
                 })
                 .collect(),
-            reused: 0,
+            ..KnownCards::default()
         }
     }
 
@@ -1145,15 +1237,47 @@ mod tests {
         assert_eq!(names, ["B", "C", "D", "E"]);
         assert_eq!(items[0].bounds.top, 13);
         assert_eq!(known.reused, 4);
+        assert!(known.overlaps);
+        assert!(items.iter().all(|item| item.reading == Reading::Reused));
+
+        // A page with nothing in common and no readable name.
+        let (image, _) = list("XYZ", 6);
+        assert!(
+            recognize(&image, region, 14, &engine("true"), &mut known)
+                .await
+                .is_err()
+        );
+        assert!(!known.overlaps);
+        let mut known = remember("ABCDE", 6);
+
+        // An unreadable card is kept beside the readable ones.
+        let (image, _) = list("DEF", 6);
+        let items = recognize(&image, region, 14, &engine("true"), &mut known).await?;
+        assert_eq!(items[2].reading, Reading::Unreadable);
+        assert_eq!(items[2].name, "Unreadable item 1");
 
         // F is new, so the page needs a read.
-        let (image, _) = list("CDEF", 6);
+        let (image, _) = list("CDEG", 6);
         assert!(
             recognize(&image, region, 14, &engine("false"), &mut known)
                 .await
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_highlight_does_not_change_the_text() {
+        let (image, cards) = list("AB", 6);
+        let plain = image.brightness(item_text_region(cards[0]));
+        let lit: Vec<Vec<u8>> = plain
+            .iter()
+            .map(|row| row.iter().map(|value| value.saturating_add(20)).collect())
+            .collect();
+        let other = image.brightness(item_text_region(cards[1]));
+        assert!(Ink::new(&plain).same(&Ink::new(&lit)));
+        assert!(Ink::new(&plain).same(&Ink::new(&lit[2..])));
+        assert!(!Ink::new(&plain).same(&Ink::new(&other)));
     }
 
     #[test]
@@ -1543,11 +1667,10 @@ mod tests {
             line("Alliage Ivre", 140, 300),
         ];
 
-        let item = item_from_lines(&lines, crop, row)
+        let (name, category) = item_from_lines(&lines, crop, row)
             .ok_or_else(|| Error::Ocr("expected a result card".to_string()))?;
-        assert_eq!(item.name, "Aile de Larve de Koutoulou");
-        assert_eq!(item.category, "Aile");
-        assert_eq!(item.bounds, row);
+        assert_eq!(name, "Aile de Larve de Koutoulou");
+        assert_eq!(category, "Aile");
         Ok(())
     }
 }

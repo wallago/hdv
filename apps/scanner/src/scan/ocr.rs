@@ -111,6 +111,8 @@ impl Engine {
         Ok(Command::new(&self.program)
             .args(["stdin", "stdout", "--oem", "1", "--psm", psm])
             .args(["-l", &self.language, "tsv"])
+            // One thread is as fast on an HDV page and leaves the game its cores.
+            .env("OMP_THREAD_LIMIT", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

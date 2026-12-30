@@ -2,9 +2,11 @@
 
 mod checkpoint;
 mod hints;
+mod journal;
 
 use std::{collections::HashSet, time::Duration};
 
+use self::journal::{Journal, Outcome};
 use crate::{args::Args, config::Config, prelude::*, scan};
 
 /// Runs Niri discovery or scans the live HDV categories on a named output.
@@ -54,11 +56,14 @@ async fn scan_live(args: &Args, output: &str, config: Config) -> Result<()> {
     if args.scan_items {
         let mut state = ScanState {
             live,
+            journal: Journal::start(),
             ..ScanState::default()
         };
         let started = std::time::Instant::now();
         let result = print_visible_items(&interface, &mut state).await;
         state.report(true);
+        let totals = format!("{} items · {} charts opened", state.completed, state.charts);
+        state.journal.finish(&totals);
         tracing::info!(
             elapsed_s = started.elapsed().as_secs(),
             items = state.completed,
@@ -122,28 +127,6 @@ async fn prepare_results(
     Ok((image, panel, wheel_target))
 }
 
-/// Show which results have already been visited or need confirmation.
-fn page_summary(
-    page: &[scan::items::ItemRow],
-    visited: &HashSet<(String, String)>,
-    unverified: &HashSet<(String, String)>,
-) -> String {
-    page.iter()
-        .map(|item| {
-            let key = item.visit_key();
-            let mark = if visited.contains(&key) {
-                'x'
-            } else if unverified.contains(&key) {
-                '?'
-            } else {
-                ' '
-            };
-            format!("[{mark}] {}", item.name)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Visits the items in the results pane and opens their charts when available.
 #[allow(clippy::print_stdout)]
 async fn print_visible_items(
@@ -166,13 +149,13 @@ async fn print_visible_items(
     for _ in 0..10_000 {
         let page = scan::items::recognize(&image, region, unit, interface.engine, &mut state.known)
             .await?;
-        let visible_names = page_summary(&page, &visited, &unverified);
-        tracing::debug!("New item page\n{visible_names}");
-        let first_visit = items.len();
+        state.journal.page(page.len(), state.known.overlaps);
         let visible = page.len();
         for (index, mut item) in page.into_iter().enumerate() {
             let key = item.visit_key();
-            if visited.contains(&key) || unverified.contains(&key) {
+            let known_name = visited.contains(&key) || unverified.contains(&key);
+            if state.journal.handled(&item, &key, known_name) {
+                state.journal.row(&item, &key, Outcome::Seen);
                 continue;
             }
             if panel_active {
@@ -189,8 +172,15 @@ async fn print_visible_items(
                 chart_output.as_ref(),
             )
             .await?;
+            let outcome = match (confirmed, item.chart_visited) {
+                (_, true) => Outcome::Opened,
+                (true, false) => Outcome::NoChart,
+                (false, false) => Outcome::Unconfirmed,
+            };
+            state.journal.row(&item, &key, outcome);
             if confirmed {
                 if item.chart_visited
+                    && item.reading != scan::items::Reading::Unreadable
                     && let Some(file) = &mut checkpoint
                 {
                     file.record(&key)?;
@@ -203,12 +193,6 @@ async fn print_visible_items(
             items.push(item);
         }
 
-        let checked_names = page_summary(&items[first_visit..], &visited, &unverified);
-        if checked_names.is_empty() {
-            tracing::debug!("Scrolling after a page with no new visits");
-        } else {
-            tracing::debug!("Item results before scrolling\n{checked_names}");
-        }
         let png = scan::capture::capture_output(&args.capture_tool, interface.output).await?;
         let before = scan::hdv::Screenshot::decode(&png)?;
         panel.observe(&before)?;
@@ -309,6 +293,8 @@ struct ScanState {
     completed: usize,
     /// Charts opened and closed successfully.
     charts: usize,
+    /// Outcome of every row, for the log and the panel.
+    journal: Journal,
     /// Cards already read, to skip them after a scroll.
     known: scan::items::KnownCards,
     /// Stable price label and chart template.
@@ -345,8 +331,10 @@ impl ScanState {
                 "@hdv scan {} items · {} charts opened",
                 self.completed, self.charts
             );
+            eprintln!("@hdv rows {}", self.journal.summary());
             eprintln!("@hdv ocr {calls} calls · {ms} ms · {reused} rows reused");
         } else if finished {
+            tracing::info!("Rows: {}", self.journal.summary());
             tracing::info!("OCR {calls} calls in {ms} ms, {reused} rows reused after scrolling");
         }
     }

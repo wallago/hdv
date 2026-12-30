@@ -115,6 +115,16 @@ back to price OCR. The chart header and close control still receive visual
 checks, even when a matching history response arrives. Page OCR preserves
 item names and resume keys.
 
+### Row log
+
+Each scan writes `$XDG_DATA_HOME/hdv/scans/last-scan.log` (normally under
+`~/.local/share`), replacing the previous one. It lists every row of every
+page with what happened to it: `opened`, `no chart`, `not confirmed` or
+`already seen`. It also tells whether the name was read, reused from the page
+before, or unreadable. Unreadable rows are still clicked. **Rows** in the panel
+shows the totals. A page gap means that two pages had no row in common, so
+rows between them may be missing. Lower `scroll_steps` if that happens.
+
 ### Session display
 
 `hdv-session` redraws a fixed panel four times per second in an interactive
